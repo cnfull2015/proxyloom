@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "proxyloom"
+version = "1.0.0"
+description = "Agent-native local HTTP/HTTPS debugging proxy with SDK, portable Skills, and CLI."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "cnfull2015" }]
+keywords = ["proxy", "http", "https", "mitm", "debugging", "agent", "sdk", "cli"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Internet :: Proxy Servers",
+    "Topic :: Software Development :: Debuggers",
+]
+dependencies = []
+
+[project.optional-dependencies]
+mitm = ["cryptography>=42"]
+dev = ["cryptography>=42", "setuptools>=68", "wheel"]
+
+[project.scripts]
+proxyloom = "proxyloom.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/cnfull2015/proxyloom"
+Repository = "https://github.com/cnfull2015/proxyloom"
+Issues = "https://github.com/cnfull2015/proxyloom/issues"
+Changelog = "https://github.com/cnfull2015/proxyloom/blob/main/CHANGELOG.md"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+proxyloom = ["py.typed"]
+

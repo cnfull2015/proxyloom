@@ -1,146 +1,194 @@
-# ProxyLoom CLI reference
+# ProxyLoom CLI reference (v2.0)
 
-Invocation: `proxyloom` (installed) or `python -m proxyloom` (source checkout). `--version` prints the version.
+ProxyLoom uses a **long-running local service + stateless one-shot CLI**:
 
-## Global options
+```text
+proxyloom serve                     # long-lived: proxy sessions + local tool HTTP API (127.0.0.1:18788)
+proxyloom mcp                       # long-lived stdio adapter for MCP hosts; forwards tool calls to serve
+proxyloom <command> [options]       # one-shot: reads config, sends request(s) to serve, prints result, exits
+```
 
-| Option | Meaning |
-| --- | --- |
-| `--home DIR` | State directory. Default: `PROXYLOOM_HOME`, else `~/.proxyloom`. May appear before or after the subcommand. |
-| `--json` | Machine-readable JSON output. May appear before or after the subcommand. Errors are JSON on stderr. |
+Every one-shot command can be called repeatedly from a shell/Agent; it holds no session state and never needs a TTY. The service owns proxies, flows, journals, and the HTTPS CA.
 
-The control API token is generated per daemon and stored only in `<home>/server.json`. CLI JSON output never includes it.
+`start`, `status`, and `stop` are optional convenience commands for a local detached service. `run` is the legacy v1 foreground daemon.
 
-## Starting and stopping
+## Configuration discovery
+
+CLI, MCP, and SDK resolve connection settings in this order:
+
+1. explicit option/argument (`--home`, `--api-url`, `--env-file`; SDK constructor args)
+2. process environment
+3. `.env` in the current directory (or the file given by `--env-file` / `PROXYLOOM_ENV_FILE`)
+4. `<home>/service.json` and `<home>/token` written by `proxyloom serve`
+5. defaults: `PROXYLOOM_API_URL=http://127.0.0.1:18788`, `PROXYLOOM_HOME=~/.proxyloom`
+
+Variables: `PROXYLOOM_API_URL`, `PROXYLOOM_TOKEN`, `PROXYLOOM_HOME`. `.env` supports `KEY=VALUE`, optional `export `, quotes, and `#` comments. Do not commit `.env` or print its token.
+
+Common CLI options accepted before or after a command: `--home DIR`, `--json`, `--api-url URL`, `--env-file FILE`. The token is intentionally **not** a CLI flag; use env/.env or service state.
+
+## Long-running service
 
 ```bash
-proxyloom --home .proxyloom-agent --json start --port 0 --control-port 0
-proxyloom --home .proxyloom-agent --json status
-proxyloom --home .proxyloom-agent stop
-proxyloom --home .proxyloom-agent run          # foreground; Ctrl+C stops
+proxyloom serve                                   # default proxy http://127.0.0.1:8080, API http://127.0.0.1:18788
+proxyloom serve --api-port 0 --proxy-port 0       # ephemeral ports, printed/written to service.json
+proxyloom serve --https --upstream-ca corp-ca.pem
+proxyloom serve --no-default-proxy                # API only; start sessions via 'proxy start'
 ```
 
-`start` options: `--host` (default `127.0.0.1`), `--port` (default 8080; `0` = ephemeral), `--control-port` (default proxy port + 1; `0` = ephemeral), `--https`, `--upstream-ca PATH`, `--insecure-upstream`, `--max-body-bytes N` (default 1048576), `--max-message-bytes N` (default 16777216), `--max-flows N` (default 1000), `--timeout SECONDS` (default 30), `--log-level LEVEL`, `--wait SECONDS` (start readiness timeout, default 10).
+`serve` options: `--api-port` (default 18788), `--proxy-host` (127.0.0.1), `--proxy-port` (8080), `--https`, `--upstream-ca PATH`, `--insecure-upstream`, `--max-body-bytes`, `--max-message-bytes`, `--max-flows`, `--timeout`, `--log-level`, `--no-default-proxy`. `--json` prints one `service_started` JSON line and then stays running.
 
-`start --json` prints the public daemon state, including:
+The API is always bound to `127.0.0.1`. A token is selected from explicit/internal settings, `PROXYLOOM_TOKEN` (process env or `.env`), an existing `<home>/token`, or a newly generated random token; it is persisted to `<home>/token` (0600). `<home>/service.json` stores `api_url`, `api_port`, `pid`, `home`, `token`, `default_session_id`, etc. (0600).
 
-```json
-{
-  "pid": 1234,
-  "proxy_url": "http://127.0.0.1:52341",
-  "proxy_port": 52341,
-  "control_url": "http://127.0.0.1:52342",
-  "control_port": 52342,
-  "home": "E:\\work\\task\\.proxyloom-agent",
-  "https": false,
-  "ca_cert": null
-}
+`serve` also writes `<home>/proxyloom-service.log` when launched by `start`.
+
+### Detached convenience
+
+```bash
+proxyloom --home .proxyloom-dev --json start --api-port 0 --proxy-port 0 --wait 20
+proxyloom --home .proxyloom-dev --json status
+proxyloom --home .proxyloom-dev stop
 ```
 
-`status --json` while running adds `stats` (`captured_total`, `in_memory`, `dropped`, `cleared`, `by_kind`, `journal_path`), `settings`, `https`, and `uptime_ms`. While stopped it prints `{"running":false,"home":"..."}` and exits `3`.
+`start` spawns `proxyloom serve` detached, waits for readiness, and returns the status JSON. It accepts the same serve options plus `--wait SECONDS` (default 15). Starting a second service on a live state directory fails with `already_running`.
 
-`stop` is idempotent. Human output is a single line; `--json` gives `{"stopped":true,"pid":1234}` or `{"stopped":false,"reason":"not_running"}`.
+`status` does one health/status check: exit `0` running (JSON contains `running`, `pid`, `api`, `sessions`, `active_session_id`, ...); exit `3` with `{"running":false,...}` when unreachable/unconfigured for this home. `stop` is idempotent: `{"stopped":true}` or `{"stopped":false,"reason":"not_running"}`.
+
+## Tool HTTP API used by CLI/MCP/SDK
+
+- `GET /health` (unauthenticated) → service identity/version.
+- `GET /v1/status` (Bearer) → same payload as `status --json`.
+- `GET /v1/tools` (Bearer) → `{"tools":[MCP-compatible tool definitions]}`.
+- `POST /v1/tools/<name>` (Bearer, JSON arguments) → `{"ok":true,"tool":name,"result":...}` or HTTP-200 `{"ok":false,"tool":name,"error":{"code","message","details"?}}` for domain/tool errors. Bad JSON/auth/route use normal HTTP errors.
+- `POST /v1/shutdown` (Bearer) → stops the service.
+
+Every `flows`/`proxy`/`ca`/`tools call` CLI command maps to exactly one tool POST. `flows wait` may block on the service for its timeout; other requests are handled concurrently.
+
+## Proxy sessions (one-shot)
+
+```bash
+proxyloom --json proxy list [SESSION_ID]
+proxyloom --json proxy start [--host 127.0.0.1] [--port 0] [--https] [--upstream-ca FILE] [--insecure-upstream] [--max-body-bytes N] [--max-message-bytes N] [--max-flows N] [--timeout SECONDS]
+proxyloom --json proxy stop [SESSION_ID]
+```
+
+- `proxy start` calls tool `proxy_start`; default port `0` picks a free loopback port. Returns `{"session": {...}}`: `session_id` (`ps_...`), `active`, `host`, `port`, `proxy_url`, `https`, `ca_cert`, `ca_fingerprint_sha256`, `journal_path`, `created_at`, `stats`, `settings`.
+- `proxy list` returns `{"sessions":[...], "active_session_id":...}`. Without an id it lists all; with an id it returns that session only.
+- `proxy stop` returns `{"session": final info with active=false}`. The NDJSON `journal_path` remains on disk. Omit the id to stop the active (most recently started) session.
+- If the active session is stopped, the most recently started remaining session becomes active. Start extra sessions for separate clients/tasks.
 
 ## Flows
 
 ### `flows list`
 
 ```bash
-proxyloom --home .proxyloom-agent --json flows list --method POST --host '*.example.test' --limit 20
+proxyloom --json flows list [--session ID | -r FILE] [--kind http|tunnel] [--method POST] [--host '*.example.test'] [--status 404] [--path /api/] [--search secret] [--replay-of f_000001] [--limit 20]
 ```
 
-Filters: `--kind http|tunnel`, `--method METHOD`, `--host PATTERN` (shell wildcard; exact when no wildcard), `--status CODE`, `--path SUBSTRING` (case-insensitive), `--search TEXT` (case-insensitive over URL, headers, and decoded text bodies), `--limit N` (1..5000, default 20). Results are newest first.
+Returns a JSON array of summaries, newest first: `id`, `kind`, `started_at`, `duration_ms`, `method`, `url`, `path`, `status` (integer or null), `error`, `mitm`, `replay_of`, `source`, `request_body_size`, `response_body_size`. Default limit 20, maximum 5000. `--session` selects a live session; `-r/--read-flows` selects a ProxyLoom JSON or NDJSON capture file; if neither is given the active live session is used. They are mutually exclusive.
 
-`--json` outputs a JSON array of summaries:
+Filters: `--kind`, `--method` (case-insensitive), `--host` (case-insensitive exact or shell wildcard), `--status` (exact code), `--path` (case-insensitive substring of path+query), `--search` (case-insensitive substring in URL, headers, decoded bodies, error), `--replay-of` (original id).
 
-```json
-[
-  {
-    "id": "f_000002",
-    "kind": "http",
-    "started_at": "2026-12-17T01:23:45.123Z",
-    "duration_ms": 12.4,
-    "method": "POST",
-    "url": "http://127.0.0.1:9000/api/items",
-    "path": "/api/items",
-    "status": 200,
-    "error": null,
-    "mitm": false,
-    "replay_of": null,
-    "source": "proxy",
-    "request_body_size": 15,
-    "response_body_size": 8
-  }
-]
-```
-
-Summaries do not include bodies or headers. Use `flows get` for the complete Flow.
+Human output is a table.
 
 ### `flows get ID`
 
-`--json` prints one complete Flow object. Important fields:
+```bash
+proxyloom --json flows get [--session ID | -r FILE] f_000001
+```
 
-- Top level: `id`, `kind` (`http` or `tunnel`), `started_at` (UTC ISO-8601), `duration_ms`, `method`, `url`, `scheme`, `host`, `port`, `path`, `status` (integer or `null`), `mitm`, `source` (`proxy` or `replay`), `replay_of`, `rule`, `error`.
-- HTTP `request` and `response`: `headers` (lower-case keys; duplicates joined), `body_size` (actual bytes), `body_base64` (captured raw bytes, at most `max_body_bytes`), `body_truncated`, `body_text` (decoded view, `""` for binary/unknown compression), and `body_json` when complete and parseable. `response` is `null` when no upstream response was received.
-- Tunnel only: `bytes_client_to_server`, `bytes_server_to_client`; no `request`/`response`.
+Returns one complete Flow. Key fields: top-level `id`, `kind`, `started_at` (UTC ISO-8601), `duration_ms`, `method`, `url`, `scheme`, `host`, `port`, `path`, `status` (null on proxy failure), `error`, `mitm`, `source` (`proxy`/`replay`), `replay_of`, `rule`.
 
-A non-null `error` with `status: null` means the proxy could not complete the exchange.
+HTTP Flow `request` and `response`: `headers` (lower-case keys; duplicates joined), `body_size` (original), `body_base64` (stored raw wire bytes, up to `max_body_bytes`), `body_truncated`, `body_text` (decoded gzip/deflate-aware view; empty for binary/unknown coding), optional `body_json` (complete parseable JSON only). `response` is `null` when no upstream response was received — `status` is then also `null` and `error` explains the proxy-side failure.
+
+Tunnel Flow: no request/response; has `bytes_client_to_server` and `bytes_server_to_client`.
+
+Human output pretty-prints headers and bodies up to 8000 characters.
+
+### `flows wait`
+
+```bash
+proxyloom --json flows wait [--session ID] [--after-id f_000001] [--timeout 10] [filters...]
+```
+
+One blocking HTTP request to the service. Returns the newest matching complete Flow. `--after-id` ignores flows with id numerically at or before it; use the newest known id (or `f_000000`) to wait only for new traffic. On timeout: stderr `{"error":{"code":"timeout","message":"..."}}`, empty stdout, exit `124`. Live sessions only (no `-r`). Top-level `proxyloom wait` is an alias.
+
+### `flows replay ID`
+
+```bash
+proxyloom --json flows replay [--session ID | -r FILE] f_000002 \
+  [--header "X-Debug: agent"] [--remove-header Cookie] \
+  [--body '{"probe":true}' | --body-file payload.bin | --body-base64 ...] [--timeout 10]
+```
+
+Replays directly upstream (not back through the proxy) and returns the new full Flow with a new id, `source: "replay"`, `replay_of: original_id`; the original is untouched. `--header` adds/replaces case-insensitively; `--remove-header` removes. Body override choices are mutually exclusive. Truncated original request bodies require an override. Tunnels cannot be replayed. Upstream failure still returns a new Flow with `status: null` and `error`; CLI exits 0 because the replay occurred, so inspect `error`/`status`.
+
+Source rules: without `-r`, the original is loaded from the active/target session and the new Flow is recorded in that live session. With `-r FILE` and no `--session`, an ephemeral engine performs the replay (not added to live sessions). With both `-r FILE` and `--session ID`, the original comes from the file and the new Flow is recorded in that live session. Top-level `proxyloom replay` is an alias.
 
 ### `flows clear`
 
-Clears in-memory flows and truncates the current session's `flows.ndjson`. Flow ids keep increasing within the daemon's lifetime. `--json` gives `{"cleared":N}`.
+```bash
+proxyloom --json flows clear [--session ID]
+```
+
+Clears a live session's memory and truncates its journal. Returns `{"cleared":N,"session_id":"..."}`. Flow ids keep increasing. Offline files cannot be cleared.
 
 ### `flows export [FILE]`
 
 ```bash
-proxyloom --home .proxyloom-agent flows export capture.har --format har
-proxyloom --home .proxyloom-agent flows export --format ndjson --limit 100 > capture.ndjson
+proxyloom --json flows export [--session ID | -r FILE] [capture.har] [--format json|ndjson|har] [--limit 5000] [filters...]
 ```
 
-Formats: `json` (default; `{"service":"proxyloom","flows":[...]}`), `ndjson` (one full Flow per line), `har` (HAR 1.2; HTTP flows only). `--kind http|tunnel` and `--limit N` (default 5000) filter. Omit `FILE` or use `-` to write to stdout. With a file and `--json`, prints `{"path":"...","format":"har","flows":3}`. Do not mix stdout export data with `--json`.
+- `json`: `{"service":"proxyloom","flows":[full Flows]}` (default).
+- `ndjson`: one full Flow JSON per line — usable with `-r`.
+- `har`: HAR 1.2; HTTP flows only (tunnels/errors without a response are not entries; binary responses use `content.encoding="base64"`).
+- Filters (`--kind`, `--method`, `--host`, `--status`, `--path`, `--search`, `--replay-of`) apply before `--limit` (1..5000, default 5000).
+- Omit `FILE` or use `-` to write serialized content to stdout (do not combine with `--json` for stdout parsing). With a file and `--json`, prints `{"path","format","flows","source"}`; human mode prints a one-line summary.
+- Export is readable by `-r` only for `json` and `ndjson`. HAR is export-only.
 
-## Waiting
+## CA
 
 ```bash
-proxyloom --home .proxyloom-agent --json wait --after-id f_000002 --method POST --path /api --timeout 10
+proxyloom --json ca show
+proxyloom --json ca init
 ```
 
-Filters are the same as `flows list` without `--limit`: `--kind`, `--method`, `--host`, `--status`, `--path`, `--search`. `--after-id ID` ignores flows numerically at or before that id. On success prints one full Flow object and exits `0`. On timeout prints `{"error":{"code":"timeout","message":"..."}}` to stderr and exits `124`.
+These are one-shot tool calls (`ca_show`, `ca_init`) to the running service. `ca_show` returns `exists`, `cert_path`, `key_path`, `directory`, `fingerprint_sha256`. `ca_init` creates the local CA if missing (requires `cryptography`; error code `unavailable` otherwise). `serve --https`/`proxy start --https` initialize it automatically. ProxyLoom never installs it into the system trust store.
 
-## Replay
+## MCP adapter
 
 ```bash
-proxyloom --home .proxyloom-agent --json replay f_000002 \
-  --header "X-Debug: agent" --remove-header "Cookie" \
-  --body '{"probe":true}' --timeout 10
+proxyloom [--home DIR] [--api-url URL] [--env-file FILE] mcp [--log-level WARNING]
 ```
 
-- Replays the stored HTTP method, URL, headers, and complete request body **directly upstream**; it does not send the call through the proxy again.
-- `--header "Name: value"` adds or replaces (case-insensitive) a request header; `--remove-header Name` removes one.
-- Body override choices are mutually exclusive: `--body TEXT` (UTF-8), `--body-file PATH` (raw bytes), `--body-base64 BASE64`.
-- `--timeout SECONDS` overrides the upstream timeout for this replay.
-- `--json` prints the new full Flow. It has a new `id`, `source: "replay"`, and `replay_of: <original id>`. The original Flow is unchanged.
-- If the original `request.body_truncated` is true, replay without a body override fails; provide one of the body overrides.
-- Tunnels cannot be replayed. Upstream failure is recorded as a new Flow with `status: null` and `error`.
+Speaks newline-delimited JSON-RPC 2.0 MCP on stdin/stdout. stdout is reserved for protocol messages; logs go to stderr. It forwards each `tools/call` to the local service via one authenticated HTTP request; tool lists/schemas are static so `initialize`, `tools/list`, and `ping` work even if the service is temporarily down. Stop/start the MCP adapter freely without losing service state. Supported legacy MCP revisions: `2025-11-25` and `2025-06-18` (other requested versions negotiate to `2025-11-25`).
 
-## Local CA
+## Tools and generic tool calls
 
 ```bash
-proxyloom --home .proxyloom-agent --json ca init
-proxyloom --home .proxyloom-agent --json ca show
+proxyloom --json tools list
+proxyloom --json tools call proxy_start --args '{"port":0}'
+proxyloom --json tools call proxy_start --args-file start.json
 ```
 
-`ca init` creates `<home>/ca/ca.cert.pem`, `ca.key.pem`, `leaf.key.pem` and host certificates. Requires `cryptography` (`pip install "proxyloom[mitm]"`). `ca show` reports `exists`, `cert_path`, `key_path`, `directory`, `fingerprint_sha256` and does not require a running daemon. Starting with `--https` initializes the CA automatically if needed. ProxyLoom never installs the CA into an OS trust store.
+`tools list` returns the 11 MCP-compatible tool definitions (name, title, description, inputSchema, annotations). `tools call` validates the JSON object locally and invokes exactly that tool via one POST. The same names are used by MCP, CLI, SDK `Workspace.call_tool`, and the HTTP API.
+
+Tool list: `proxy_start`, `proxy_list`, `proxy_stop`, `flows_list`, `flows_get`, `flows_wait`, `flows_replay`, `flows_clear`, `flows_export`, `ca_show`, `ca_init`.
 
 ## Exit codes and errors
 
 | Code | Meaning |
 | --- | --- |
 | `0` | Success |
-| `1` | Runtime/API error (not running, replay rejected, daemon failed to start, validation error from API) |
-| `2` | Command-line usage error (also returned for invalid `--limit`/`--timeout` in some flow commands) |
-| `3` | `status --json` (or human `status`) when no daemon is running |
-| `124` | `wait` timed out |
-| `130` | Interrupted foreground process |
+| `1` | Runtime, configuration, authentication, service, or tool error |
+| `2` | CLI usage error (argparse, invalid limit/timeout, malformed JSON arguments) |
+| `3` | `status` when no service is running/unconfigured |
+| `124` | `flows wait` / `wait` timeout |
+| `130` | Interrupted |
 
-With `--json`, runtime errors are a single JSON object on stderr: `{"error":{"code":"...","message":"..."}}`. `wait` timeout uses code `timeout`.
+With `--json`, errors are one JSON object on stderr: `{"error":{"code":"...","message":"...","details":...}}`. Common codes: `service_unavailable` (start `proxyloom serve`), `service_not_configured`, `unauthorized`, `invalid_arguments`, `unknown_tool`, `no_active_session`, `session_not_found`, `flow_not_found`, `source_conflict`, `file_not_found`, `invalid_capture_file`, `replay_failed`, `timeout`, `already_running`, `start_failed`, `stop_failed`.
+
+## Legacy v1 compatibility
+
+- Python `Proxy` and `ProxyClient` classes remain available and talk to the v1 control API of `proxyloom run` (legacy foreground daemon; state file `server.json`). They are not the primary v2 API.
+- The `run` command still accepts v1 daemon flags (`--control-port`, etc.).
+- Old CLI logs/state from `server.json` are not read by the v2 service; use `service.json`/`token` or env/.env. The old tag `v1.0.0` remains published.

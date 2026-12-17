@@ -7,15 +7,16 @@ ProxyLoom 默认**不**解密 HTTPS：`CONNECT` 请求被当作不透明 TCP 隧
 - 安装可选依赖：`python -m pip install -e ".[mitm]"`（或发布后 `pip install "proxyloom[mitm]"`）。
 - 有权限调试被测流量。Decrypting HTTPS 会暴露请求/响应正文（包括凭据），只能在你拥有或获授权的环境中使用。
 - 被测客户端能够信任 ProxyLoom 的本地 CA。
+- 本地 `proxyloom serve` 服务正在运行（或由 `proxyloom start` 启动）。
 
 ## 工作流程
 
 ```bash
-proxyloom --home .proxyloom-agent --json start --port 0 --control-port 0 --https
+proxyloom --home .proxyloom-agent --json start --api-port 0 --proxy-port 0 --https
 proxyloom --home .proxyloom-agent --json ca show
 ```
 
-`ca show` 的 `cert_path` 通常为 `<home>/ca/ca.cert.pem`；将该路径作为 CA 信任给测试客户端，而不是要求客户端禁用证书校验。
+也可以让长期运行的 `proxyloom serve --https` 直接提供默认的 HTTPS 会话，或在其它会话之外用 `proxyloom --json proxy start --https --port 0` 创建单独的 HTTPS 会话。会话 JSON 中的 `ca_cert`、或 `ca show` 的 `cert_path` 通常为 `<home>/ca/ca.cert.pem`；将该路径作为 CA 信任给测试客户端，而不是要求客户端禁用证书校验。
 
 ### Python（http.client）
 
@@ -24,7 +25,7 @@ import http.client
 import ssl
 from urllib.parse import urlsplit
 
-proxy_url = urlsplit("http://127.0.0.1:52341")  # 替换为 start --json 返回的 proxy_url
+proxy_url = urlsplit("http://127.0.0.1:52341")  # 替换为会话 JSON 返回的 proxy_url
 ca_path = r"<home>\ca\ca.cert.pem"
 target_host, target_port = "api.example.test", 443
 
@@ -66,7 +67,7 @@ NODE_EXTRA_CA_CERTS=.proxyloom-agent/ca/ca.cert.pem \
 
 ## 上游 TLS 校验
 
-默认 `upstream_verify=True`，使用系统信任库验证上游服务器证书与主机名。可选 start 参数：
+默认 `upstream_verify=True`，使用系统信任库验证上游服务器证书与主机名。可在 `serve`/`start` 的默认会话，或 `proxy start` 的会话参数中使用：
 
 | 参数 | 作用 |
 | --- | --- |
@@ -88,12 +89,12 @@ CA 默认有效期 10 年；叶证书 90 天并在过期前一天自动重签。
 
 ### 重新生成 CA
 
-1. `proxyloom --home <dir> stop`。
+1. 停止使用该 home 的服务/会话（`proxyloom --home <dir> stop`，以及其它使用同一 home 的服务）。
 2. 删除（仅）该状态目录的 `ca/` 目录。
-3. 再次 `start --https` 或 `ca init`。
+3. 再次启动 `serve`/`start --https`/`proxy start --https`，或在服务运行时执行 `proxyloom --home <dir> --json ca init`。
 4. **从所有客户端移除旧 CA 信任，再添加新证书**；否则会继续出现不受信任错误，或（若保留旧 CA）新证书不被信任。
 
-`ca init` 需要 `cryptography`，但不需要守护进程运行。`ca show` 不需要 `cryptography` 也能显示路径；指纹则在可用时显示。
+`ca init`/`ca show` 是发往本地服务的工具调用（需要服务运行）；`ca init` 需要 `cryptography`。`ca show` 不需要 `cryptography` 也能显示路径，指纹在可用时显示。共享 `<home>/ca/` 的多个会话复用同一 CA。
 
 ## 作用范围与限制
 

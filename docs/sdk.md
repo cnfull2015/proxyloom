@@ -1,98 +1,108 @@
-# ProxyLoom Python SDK reference
+# ProxyLoom Python SDK reference (v2.0)
+
+The v2 SDK is a **thin client over the local ProxyLoom service**. Start `proxyloom serve` (or the detached `proxyloom start`) first, then use `Workspace`; every method performs one authenticated JSON HTTP request to the shared tool layer. The legacy in-process `Proxy` and control-API `ProxyClient` remain exported for v1 compatibility (they use the legacy `proxyloom run` daemon and `server.json`).
 
 ```python
 from proxyloom import (
-    Proxy, ProxyClient, Flow,
-    ProxyNotRunningError, ProxyAPIError, FlowWaitTimeout,
-    DaemonAlreadyRunning, DaemonStartError,
+    Workspace, ServiceClient, ToolError, Flow,
+    ClientConfig, resolve_client_config, MCPServer,
 )
 ```
 
-Importing `proxyloom` only needs the standard library. `cryptography` is needed only when starting a proxy with `https=True` or using `ca init`.
+## Configuration
 
-## `Proxy` — managed daemon
+`Workspace(...)` / `ServiceClient(...)` keyword arguments: `home=None`, `api_url=None`, `token=None`, `env_file=None`, `timeout=30.0`. Discovery order: explicit argument → process env → `.env` (cwd or `env_file`) → `<home>/service.json` and `<home>/token` → default `http://127.0.0.1:18788`, home `~/.proxyloom`. Environment variables: `PROXYLOOM_HOME`, `PROXYLOOM_API_URL`, `PROXYLOOM_TOKEN`, `PROXYLOOM_ENV_FILE`. A token is required only when an authenticated request is made.
+
+## `Workspace` — primary SDK
 
 ```python
-with Proxy(port=0, https=False, home=".proxyloom-demo") as proxy:
-    configure_my_client(proxy.url)
-    flow = proxy.wait_for(lambda f: f.path.startswith("/api/"), timeout=10)
+from proxyloom import Workspace
+
+ws = Workspace(home=".proxyloom-dev")       # service already running
+session = ws.start_proxy(port=0)            # dict: session_id, proxy_url, https, ca_cert, journal_path, ...
+try:
+    # Route the client under test through session["proxy_url"].
+    flow = ws.wait_for_flow(method="POST", path="/api/", timeout=15)
     print(flow.status, flow.response_json)
+
+    replayed = ws.replay_flow(flow.id, headers={"X-Debug": "sdk"}, body=b"probe")
+    print(replayed.id, replayed.replay_of, replayed.status)
+
+    ws.export_flows(format="har", output_path="captures/run.har")
+finally:
+    ws.stop_proxy(session["session_id"])
 ```
 
-Constructor keyword arguments (all optional): `home` (default `PROXYLOOM_HOME` or `~/.proxyloom`), `port=8080` (`0` = ephemeral), `control_port=None` (default `port + 1`, or `0` when `port=0`), `host="127.0.0.1"`, `https=False`, `upstream_ca_file=None`, `upstream_verify=True`, `max_body_bytes=1048576`, `max_message_bytes=16777216`, `max_flows=1000`, `timeout=30.0`, `log_level="INFO"`.
+### Methods
 
-| Method / property | Result |
+| Method | Returns / behavior |
 | --- | --- |
-| `start(wait=10.0)` | Launch a detached child process, wait for the authenticated control API, return `self`. Raises `DaemonAlreadyRunning` or `DaemonStartError`. |
-| `stop()` | Ask the daemon to stop. Returns `{"stopped": true, "pid": ...}` or a no-op dict if this `Proxy` was not started. |
-| `url` / `proxy_url` | Proxy URL to give to the client under test, e.g. `http://127.0.0.1:52341`. |
-| `client` | Underlying `ProxyClient`. |
-| `env()` | Dict with `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` set to `proxy.url`. It does not modify `os.environ`. |
-| `flows(**filters)` | `list[Flow]`, newest first; filters: `kind`, `method`, `host`, `status`, `path`, `search`, `replay_of`, `limit=1000`. |
-| `get(flow_id)` | One `Flow`. |
-| `clear()` | Clear flows; returns number removed. |
-| `replay(flow_id, headers=None, body=None, timeout=None)` | Send a fresh upstream request; returns the new `Flow`. `headers` maps names to string values or `None` to remove. `body` may be `str` (UTF-8), `bytes`, or `bytearray`. |
-| `wait_for(predicate=None, *, timeout=10.0, poll=0.05, after_id=None, **filters)` | Return newest matching `Flow`. `predicate` receives a `Flow`; `after_id` ignores older ids. Raises `FlowWaitTimeout`. |
-| `export(path, format="json", limit=5000, **filters)` | Write `json`, `ndjson`, or `har`; returns exported Flow count. |
+| `call_tool(name, arguments=None)` | Raw payload from any tool (future-proof escape hatch). |
+| `list_tools()` | List of MCP-compatible tool definitions. |
+| `status()` | Service status dict (`running`, `sessions`, `api`, ...). |
+| `start_proxy(*, host="127.0.0.1", port=0, https=False, upstream_ca_file=None, insecure_upstream=False, max_body_bytes=None, max_message_bytes=None, max_flows=None, timeout=None)` | Session info dict. Default port 0 picks a free loopback port. |
+| `list_proxies(session_id=None)` | `{"sessions":[...], "active_session_id":...}`. |
+| `stop_proxy(session_id=None)` | Final session info dict (`active=False`); omit id for active session. |
+| `list_flows(*, session_id=None, file=None, limit=1000, kind=None, method=None, host=None, status=None, path=None, search=None, replay_of=None)` | `list[Flow]` complete objects, newest first. |
+| `flows_page(*, session_id=None, file=None, limit=20, full=False, **filters)` | Raw payload: `flows` (summaries or full dicts), `total`, `returned`, `source`. |
+| `get_flow(flow_id, *, session_id=None, file=None)` | `Flow`. |
+| `wait_for_flow(*, session_id=None, after_id=None, timeout=10.0, kind=None, method=None, host=None, status=None, path=None, search=None, replay_of=None)` | `Flow`; blocks on the service. Raises `ToolError(code="timeout")`. Use `after_id` to ignore old flows. |
+| `clear_flows(session_id=None)` | `{"cleared":n,"session_id":...}`. |
+| `replay_flow(flow_id, *, session_id=None, file=None, headers=None, body=None, timeout=None)` | New `Flow` with `replay_of`. `headers` values `str` or `None` (remove). `body` may be `str` (UTF-8), `bytes`, or `bytearray`. |
+| `export_flows(*, format="json", output_path=None, session_id=None, file=None, limit=5000, kind=None, method=None, host=None, status=None, path=None, search=None, replay_of=None)` | Raw payload with `content` (no output_path) or `path`, plus `format`, `count`, `source`. |
+| `ca_show()` / `ca_init()` | CA info dict (`exists`, `cert_path`, `key_path`, `directory`, `fingerprint_sha256`). |
 
-Use a dedicated `home` for each managed instance. `Proxy(...).start()` refuses to launch if a healthy daemon already owns that state directory. `with Proxy(...)` calls `start()` on enter and `stop()` on exit.
+`file` and `output_path` strings are resolved locally to absolute paths before the request. The service normally runs on the same machine on loopback, so those paths are directly accessible.
 
-Important: `env()` / `proxy.url` only give a client the address. Many HTTP clients automatically bypass proxies for `localhost`/`127.0.0.1` or honor `NO_PROXY`; configure the client explicitly for tests against local services.
+Source rules for `flows_*` methods: provide `session_id` or `file`, not both (except `replay_flow`, where `file` supplies the original and `session_id` optionally selects a live session to record the new flow). If neither is given, live tools use the active session. `file` accepts ProxyLoom JSON exports or NDJSON full-Flow captures; HAR is export-only.
 
-## `ProxyClient` — attach to a running instance
+## `ServiceClient` — lower-level transport + generic tools
+
+`Workspace.service` is a `ServiceClient`, usable directly or standalone:
 
 ```python
-from proxyloom import ProxyClient
+from proxyloom import ServiceClient, ToolError
 
-client = ProxyClient(home=".proxyloom-agent")  # home optional; see CLI defaults
-print(client.status()["proxy"]["url"])
-flows = client.flows(method="POST", path="/api")
-flow = client.get(flows[0].id)
-new_flow = client.replay(flow.id, headers={"X-Test": "1"}, body=b"probe")
-client.stop()
+client = ServiceClient(home=".proxyloom-dev")
+print(client.api_url)
+print(client.health())
+print(client.status())
+print(len(client.list_tools()))
+result = client.call_tool("proxy_list", {})
+try:
+    client.call_tool("flows_get", {"flow_id": "f_999999"})
+except ToolError as exc:
+    print(exc.code, exc.message, exc.details)
 ```
 
-`ProxyClient` reads `control_url` and the bearer token from `<home>/server.json`. It bypasses environment proxies when calling loopback. Methods: `health(timeout=1.0)`, `is_running()`, `status()`, `stop()`, `flows(...)`, `summaries(**filters)`, `get(id)`, `clear()`, `replay(id, *, headers=None, body=None, timeout=None)`, `wait_for(...)`, `export(...)`.
+Methods: `health(timeout=1.5)`, `is_running()`, `status(timeout=5.0)`, `list_tools(timeout=5.0)`, `call_tool(name, arguments=None)`, `shutdown(timeout=5.0)`. `call_tool` validates arguments locally, then sends one POST `/v1/tools/<name>`. For `flows_wait` / `flows_replay` it automatically extends the HTTP timeout to cover the tool timeout plus 15 seconds. On success it returns the tool's `result` payload; on tool failure it raises `ToolError(code, message, details=...)`. Transport/unreachable errors become `ToolError(code="service_unavailable", ...)`; missing auth becomes `ToolError(code="service_not_configured", ...)`; invalid tokens become `code="unauthorized"`.
 
-`summaries()` returns compact dicts (no bodies/headers); `flows()` always returns full `Flow` objects. Control timeout for replay is automatically extended to cover the upstream timeout plus five seconds.
+`resolve_client_config(home=..., api_url=..., token=..., env_file=...)` returns a frozen `ClientConfig(api_url, token, home)` using the discovery rules above.
 
 ## `Flow`
 
-Fields on the dataclass: `id`, `kind`, `method`, `url`, `scheme`, `host`, `port`, `path`, `status` (`int | None`), `started_at`, `duration_ms`, `request_headers`, `request_body` (`bytes`), `request_body_size`, `request_body_truncated`, `response_headers`, `response_body` (`bytes`), `response_body_size`, `response_body_truncated`, `error`, `rule`, `mitm`, `replay_of`, `source`, `bytes_client_to_server`, `bytes_server_to_client`.
+Fields: `id`, `kind` (`http` or `tunnel`), `method`, `url`, `scheme`, `host`, `port`, `path`, `status` (`int | None`), `started_at`, `duration_ms`, `request_headers`, `request_body` (`bytes`), `request_body_size`, `request_body_truncated`, `response_headers`, `response_body` (`bytes`), `response_body_size`, `response_body_truncated`, `error`, `rule`, `mitm`, `replay_of`, `source`, `bytes_client_to_server`, `bytes_server_to_client`.
 
-Useful properties:
+Useful properties: `request_text` / `response_text` (decoded view, gzip/deflate-aware when complete; empty for binary/unknown coding), `request_json` / `response_json`, `ok` (no error, status < 400), `to_dict()` (canonical wire JSON), `summary()`. Class methods `Flow.from_dict(data)`, `Flow.from_json(text)`.
 
-- `flow.request_text` / `flow.response_text` — decoded text view (gzip/deflate-aware when complete); `""` for binary or truncated compressed bodies.
-- `flow.request_json` / `flow.response_json` — parsed JSON or `None`.
-- `flow.ok` — true only when there is no `error`, a status exists, and it is below 400.
-- `flow.to_dict()` — canonical JSON wire format used by the CLI and control API.
-- `flow.summary()` — compact list representation.
-- `Flow.from_dict(data)` / `Flow.from_json(text)` — rebuild a Flow.
+Original message sizes are `*_body_size`; captured bytes are `*_body` and marked by `*_body_truncated` when limited by `max_body_bytes`. Raw wire bytes are preserved in JSON as `body_base64`; `body_json` appears only when complete and parseable. Proxy-side failures have `status=None`, `error` set, and response `None`.
 
-`request_body_size` / `response_body_size` are the original message sizes. `request_body` / `response_body` hold only the captured prefix when the corresponding `*_truncated` flag is true. Never treat a truncated body as complete.
+## Errors
 
-## Exceptions
+`ToolError` has `code`, `message`, optional `details` dict, and `to_dict()` → `{"error":{"code","message","details"?}}`. CLI maps `timeout` to exit 124 and other `ToolError`s to exit 1. Common codes: `service_unavailable`, `service_not_configured`, `unauthorized`, `invalid_arguments`, `unknown_tool`, `no_active_session`, `session_not_found`, `flow_not_found`, `source_conflict`, `file_not_found`, `invalid_capture_file`, `replay_failed`, `timeout`.
 
-- `ProxyLoomError` — base.
-- `ProxyNotRunningError` — no state file or control API unreachable.
-- `ProxyAPIError` — control API returned an error. Attributes: `status`, `code`, `message`. Examples: `404` missing flow; `409` replay of a truncated body without an override; `400` bad replay headers or tunnel replay.
-- `FlowWaitTimeout` — wait deadline passed.
-- `DaemonAlreadyRunning` — carries the existing `state` dict.
-- `DaemonStartError` — child exited or did not become healthy; message includes a log tail.
-- `TypeError` for invalid body argument types; `ValueError` for an invalid export format or replay header name.
+Other exported exceptions: `ProxyLoomError`, `ProxyNotRunningError`, `ProxyAPIError`, `FlowWaitTimeout`, `DaemonError`, `DaemonAlreadyRunning`, `DaemonStartError` (legacy v1 classes kept for compatibility).
 
-## Control API for non-Python applications
+## MCP server objects
 
-Base URL: `control_url` from `start --json` or `<home>/server.json`; always loopback. Add `Authorization: Bearer <control_token>` (the token is in `server.json`; never log it). All routes return JSON.
+`MCPServer(service: ServiceClient)` exposes `handle_message(message)` and `serve_stdio(stdin=None, stdout=None)`. `initialize` negotiates MCP revisions `2025-11-25` or `2025-06-18`; `tools/list` and `tools/call` return standard MCP results with `content[0].text` JSON plus `structuredContent`. Tool errors use `isError: true`; unknown tools/methods are JSON-RPC errors. `tools/list`, `initialize`, and `ping` work without a running service; tool calls that need the service return `isError: true` with `service_unavailable`.
 
-| Method and path | Purpose |
-| --- | --- |
-| `GET /health` | Unauthenticated liveness (`ok`, `service`, `version`). |
-| `GET /status` | Full daemon status and stats. |
-| `GET /flows` | Summaries by default; add `full=1` for complete Flow objects. Filters: `kind`, `method`, `host`, `status`, `path`, `search`, `replay_of`, `limit` (1..5000). Response: `{"flows":[...],"returned":N,"in_memory":N}`. |
-| `GET /flows/{id}` | `{"flow": <full Flow>}` or `404`. |
-| `DELETE /flows` | Clear session flows; `{"cleared":N}`. |
-| `POST /replay` | JSON body `{"id":"f_...","headers":{...},"body_base64":"...","timeout":10}`; returns `{"flow": <new Flow>}`. |
-| `POST /shutdown` | Graceful stop; returns `{"ok":true,"stopping":true}`. |
+## Legacy v1 SDK (compatibility only)
 
-Errors: `{"error":{"code":"...","message":"..."}}` with 400/401/404/405/409/500 statuses. The API is intentionally loopback-only and is not a public multi-user service.
+```python
+from proxyloom import Proxy, ProxyClient, FlowWaitTimeout, ProxyAPIError
+```
+
+- `Proxy(...)` manages its own detached v1 daemon (`python -m proxyloom run`) and state (`server.json`), with methods `start/stop/url/env()/flows/get/clear/replay/wait_for/export`. Its control API is the old REST surface (`/flows`, `/replay`, `/shutdown` on a second loopback port).
+- `ProxyClient(home=...)` attaches to that v1 daemon. It is **not** a client for the v2 `serve` API; use `ServiceClient` or `Workspace` for v2.
+- These classes remain useful for existing v1 code. New applications should use `Workspace` and `ToolError`.

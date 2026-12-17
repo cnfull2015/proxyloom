@@ -1,142 +1,160 @@
-# ProxyLoom workflows and troubleshooting
+# ProxyLoom workflows and troubleshooting (v2.0)
 
-All examples use an isolated state directory. Replace `.proxyloom-agent` with your own path if needed. On Windows PowerShell, line continuations differ; run the commands on one line or use backticks.
+All commands below are one-shot unless marked long-running. They read connection settings from env/.env/`service.json`; `--home DIR` isolates state. On Windows PowerShell, put commands on one line or use backticks instead of backslashes.
 
-## 1. Debug a local HTTP API
+## 1. Start the service and debug a local HTTP API
 
-Goal: a test client calls `http://127.0.0.1:9000/api/items`; confirm the outgoing request and inspect the server response.
+Terminal/service manager (long-running):
 
 ```bash
-proxyloom --home .proxyloom-agent --json start --port 0 --control-port 0
+proxyloom --home .proxyloom-agent serve
+# stderr: API http://127.0.0.1:18788, default proxy http://127.0.0.1:8080
 ```
 
-Read `proxy_url` from the result. Then:
+For local automation you can instead start a detached service (`proxyloom --home .proxyloom-agent --json start --api-port 0 --proxy-port 0`). Read `api.url` and `sessions[0].proxy_url` from the JSON; remember to `stop` it later. Never launch a new service for every CLI call.
+
+From any number of shells/Agents (each command is a new process, calls the local service, prints a result, exits):
 
 ```bash
-# Terminal/agent: start the waiter first (it blocks), or wait after sending with --after-id.
-curl --proxy "http://127.0.0.1:REPLACE_PORT" http://127.0.0.1:9000/api/items
-proxyloom --home .proxyloom-agent --json wait --after-id f_000000 --host 127.0.0.1 --path /api --timeout 10
-```
-
-If `wait` returns `f_000001`, inspect only what matters:
-
-```bash
+curl --proxy http://127.0.0.1:8080 http://127.0.0.1:9000/api/items
+proxyloom --home .proxyloom-agent --json flows list --method GET --path /api --limit 5
 proxyloom --home .proxyloom-agent --json flows get f_000001
 ```
 
-Check `status`, `response.body_truncated`, `response.body_json`, and `error`. When summarizing for a user, include the method, URL, status, and relevant fields, not entire payloads or cookies.
+Inspect `status`, `response.body_truncated`, `response.body_json`, `error`. Summarize the method, URL, status, and relevant fields only; do not dump secrets or huge base64 payloads.
 
-Cleanup:
-
-```bash
-proxyloom --home .proxyloom-agent --json flows clear
-proxyloom --home .proxyloom-agent stop
-```
-
-## 2. Capture a POST body and replay a hypothesis
-
-1. Send a real request through the proxy and read the new flow.
-2. Check `request.body_truncated`. If it is true, use `--body-file` or a smaller probe; plain replay cannot reconstruct missing bytes.
-3. Replay with one change at a time:
+## 2. Wait for a specific new request
 
 ```bash
-proxyloom --home .proxyloom-agent --json replay f_000001 --header "X-Debug: agent"
-proxyloom --home .proxyloom-agent --json replay f_000001 --body '{"probe":true}'
-proxyloom --home .proxyloom-agent --json replay f_000001 --remove-header "Authorization"
+proxyloom --home .proxyloom-agent --json flows wait --after-id f_000001 --method POST --path /api --timeout 10
 ```
 
-Each replay creates a new Flow whose `replay_of` is `f_000001`. Compare the new `status` and selected response fields with the original. A replay with upstream failure still returns from the CLI with exit `0` when the replay was processed, but the new Flow has `status: null` and a non-empty `error`; check `error` before claiming success.
+Start the waiter before (or in parallel with) sending the client request. Use the newest known flow id as `after-id` (or `f_000000` in a fresh session) to ignore existing flows. Exit `0` prints the complete Flow; exit `124` prints an error with code `timeout` to stderr. Because `flows wait` is handled in a worker on the service, other commands and MCP calls continue to work while it waits.
 
-Replaying is not fuzzing or load testing. Keep request volume modest and within authorization.
-
-## 3. Capture HTTPS bodies
-
-First explain to the user that HTTPS interception decrypts TLS and requires trusting a local CA. Ask for permission before changing trust.
+## 3. Multiple sessions and isolation
 
 ```bash
-proxyloom --home .proxyloom-agent stop
-proxyloom --home .proxyloom-agent --json start --port 0 --control-port 0 --https
-proxyloom --home .proxyloom-agent --json ca show
+proxyloom --home .proxyloom-agent --json proxy start --port 0
+# parse session.session_id / session.proxy_url
+proxyloom --home .proxyloom-agent --json proxy list
+proxyloom --home .proxyloom-agent --json flows list --session ps_xxxxxxxx
+proxyloom --home .proxyloom-agent --json flows clear --session ps_xxxxxxxx
+proxyloom --home .proxyloom-agent --json proxy stop ps_xxxxxxxx
 ```
 
-Use the returned `cert_path` as the CA for the test client only:
+The most recently started live session is active when `--session`/`session_id` is omitted. Stopping active falls back to the most recently started remaining session. Each session has its own journal under `<home>/sessions/<session_id>/flows.ndjson`; the shared HTTPS CA lives in `<home>/ca/`.
+
+## 4. Capture and replay a POST hypothesis
+
+1. Send a real request through the proxy and find its id.
+2. Check `request.body_truncated`. If true, provide an explicit body override: `--body-file payload.bin` (raw bytes) or `--body '{"probe":true}'`.
+3. Replay one change at a time:
 
 ```bash
-curl --proxy "http://127.0.0.1:REPLACE_PORT" \
-     --cacert /path/to/.proxyloom-agent/ca/ca.cert.pem \
-     https://api.example.test/v1/items
+proxyloom --home .proxyloom-agent --json flows replay f_000001 --header "X-Debug: agent"
+proxyloom --home .proxyloom-agent --json flows replay f_000001 --body '{"probe":true}'
+proxyloom --home .proxyloom-agent --json flows replay f_000001 --remove-header "Authorization"
 ```
 
-For a Python test client:
+Each replay records a new Flow whose `replay_of` is the original id; the original is unchanged. Replay sends directly upstream, not through the proxy. Check the returned Flow's `status` and `error`; upstream failure produces a new Flow with `status: null` and an error, and CLI exit 0 (the control operation succeeded). Keep replay volume modest; this is a debugging tool, not a load tester.
+
+## 5. HTTPS interception
+
+Ask the user before enabling `--https` and before modifying any system/browser trust store. Never install the CA silently.
+
+1. Restart/start the service or an extra session with HTTPS enabled:
+   ```bash
+   proxyloom --home .proxyloom-agent stop
+   proxyloom --home .proxyloom-agent --json start --api-port 0 --proxy-port 0 --https
+   # or with a long-running service: proxyloom --home .proxyloom-agent --json proxy start --https --port 0
+   ```
+2. Read `proxy_url`, `ca_cert` from the session JSON, or run `proxyloom --home .proxyloom-agent --json ca show`.
+3. Trust the CA only in the test client: `curl --cacert <ca_cert>` (not Windows built-in Schannel curl), Python `ssl.create_default_context(cafile=ca_cert)`, Node `NODE_EXTRA_CA_CERTS`. For a private upstream CA add `--upstream-ca <pem>` when starting the session/service. `--insecure-upstream` is only for controlled local testing.
+4. `--https` attempts interception for every CONNECT; do not use it when clients connect through non-TLS CONNECT targets. Default (no `--https`) is an opaque byte-counted tunnel with no CA trust needed.
+5. Stop the session/service you started, remove client trust, and protect `<home>/ca/ca.key.pem`.
+
+## 6. Offline captures and export
+
+```bash
+proxyloom --home .proxyloom-agent --json flows export capture.json --format json
+proxyloom --home .proxyloom-agent --json flows export capture.har --format har
+proxyloom --home .proxyloom-agent --json flows list -r capture.json --method POST --limit 10
+proxyloom --home .proxyloom-agent --json flows get -r capture.json f_000002
+proxyloom --home .proxyloom-agent --json flows replay -r capture.json f_000002 --body '{"probe":true}'
+proxyloom --home .proxyloom-agent --json flows export -r capture.json --format ndjson --limit 100 > copy.ndjson
+```
+
+`-r` accepts ProxyLoom JSON exports or NDJSON with full Flow objects; HAR is export-only. `capture.json`/NDJSON preserve full body/base64/metadata. CLI resolves relative paths locally before sending to the service; MCP tool paths are interpreted on the service host. Offline replay without a session uses an ephemeral engine and does not add flows to live sessions. Passing both `-r FILE` and `--session ID` during replay records the new Flow in that live session.
+
+## 7. Use from MCP hosts
+
+Run `proxyloom serve` (or `start`), configure the MCP host with a stdio server command `proxyloom mcp` (or `python -m proxyloom mcp`), then the host can initialize and list these tools:
+
+`proxy_start`, `proxy_list`, `proxy_stop`, `flows_list`, `flows_get`, `flows_wait`, `flows_replay`, `flows_clear`, `flows_export`, `ca_show`, `ca_init`.
+
+The adapter forwards each tool call to the same local service via HTTP. MCP tool call examples (arguments mirror CLI flag names in snake_case):
+
+```json
+{"name":"proxy_start","arguments":{"port":0}}
+{"name":"flows_wait","arguments":{"after_id":"f_000000","method":"POST","path":"/api","timeout":10}}
+{"name":"flows_replay","arguments":{"flow_id":"f_000001","headers":{"X-Debug":"mcp"},"body_text":"probe"}}
+```
+
+Tool failures return `isError: true` and `structuredContent.error.code`; unknown tools/methods are JSON-RPC errors. `initialize`, `ping`, and `tools/list` work even if the service is temporarily unavailable, but service-dependent calls return `service_unavailable` until it is running.
+
+## 8. Python application (Workspace SDK)
 
 ```python
-import ssl
+from proxyloom import Workspace, ToolError
 
-ca_path = r"<home>/ca/ca.cert.pem"
-context = ssl.create_default_context(cafile=ca_path)
-# HTTPSConnection(..., context=context), with set_tunnel(proxy_host, proxy_port)
-# if sending directly to the proxy, or explicit proxy support in your client.
+ws = Workspace(home=".proxyloom-agent")        # service must be running
+session = ws.start_proxy(port=0)
+try:
+    # send client traffic through session["proxy_url"]
+    flow = ws.wait_for_flow(method="POST", after_id="f_000000", timeout=15)
+    print(flow.status, flow.response_json)
+    replay = ws.replay_flow(flow.id, headers={"X-Debug": "sdk"}, body=b"probe")
+    exported = ws.export_flows(format="har", output_path="captures/run.har")
+finally:
+    ws.stop_proxy(session["session_id"])
 ```
 
-If the upstream API uses a private/self-signed CA, add `--upstream-ca <pem>` to the **start** options. `--insecure-upstream` exists only for controlled local testing; it disables upstream verification, not proxy-to-client TLS.
+See `sdk.md` for the complete method list. For custom/future tools use `ws.call_tool(name, args)`.
 
-Resulting Flow: `mitm: true`, `scheme: "https"`, URL `https://...`, with request/response bodies. The proxy never installs the CA for you. Stop the daemon and remove client trust when done; keep `ca/ca.key.pem` private.
-
-## 4. Opaque HTTPS tunnel only
-
-Default `start` without `--https` forwards CONNECT traffic without decrypting it. The Flow has `kind: "tunnel"`, `status: 200`, byte counters, target host/port, and no HTTP bodies. Client TLS verification remains between the client and the upstream server's real certificate. No CA trust is involved. To inspect bodies, explicitly restart with `--https`.
-
-## 5. Use from application code (Python SDK)
-
-```python
-from proxyloom import Proxy
-
-with Proxy(home=".proxyloom-app", port=0, https=False) as proxy:
-    # Give proxy.url to your HTTP client under test.
-    # Send a request using that client here.
-    flow = proxy.wait_for(
-        lambda f: f.method == "POST" and f.path.startswith("/api/"),
-        after_id=None,
-        timeout=15,
-    )
-    assert flow.status == 200, flow.error
-    data = flow.response_json
-    replay = proxy.replay(flow.id, headers={"X-Debug": "1"})
-    proxy.export("captures/app.har", format="har")
-```
-
-`Proxy` starts a detached child process, so it works in scripts/test runners that keep running. See `sdk.md` for all methods and exceptions. Pass `after_id=<last id>` to ignore old flows in a busy session.
-
-## 6. HAR / NDJSON export and handoff
+## 9. Configuration and deployment
 
 ```bash
-proxyloom --home .proxyloom-agent flows export capture.har --format har --limit 1000
-proxyloom --home .proxyloom-agent flows export capture.ndjson --format ndjson
+export PROXYLOOM_HOME=/srv/proxyloom
+export PROXYLOOM_TOKEN="<random secret from your secret manager>"
+proxyloom serve --api-port 18788 --proxy-port 8080 --log-level INFO
+# In clients (or a .env file):
+# PROXYLOOM_API_URL=http://127.0.0.1:18788
+# PROXYLOOM_TOKEN=...            (same value)
 ```
 
-HAR includes HTTP flows only. Tunnels and proxy-side errors are not response-bearing HAR entries. NDJSON/JSON include full Flow objects (including tunnels and errors). Exports can contain secrets and personal data; store them privately, redact before sharing, and delete them when no longer needed.
+The service listens on loopback `127.0.0.1` only for its API. Without `PROXYLOOM_TOKEN`, it generates a random token and persists `<home>/token`; local CLI/MCP/SDK read `<home>/service.json` and work with zero env setup. Process env overrides `.env`, which overrides `service.json`. `--env-file` selects an explicit dotenv file. Keep `service.json`, `token`, `.env`, captures, and `ca/` private. Each command exits quickly and can be retried safely; write operations (`proxy_start`, `proxy_stop`, `flows_clear`, `flows_replay`, `flows_export` with path) are not magically idempotent, so check state or use `after_id` before retrying.
 
-## 7. When things go wrong
+## 10. When things go wrong
 
-| Symptom | Likely cause and action |
+| Symptom | Cause / action |
 | --- | --- |
-| `status` exits `3`, or `wait`/`flows` says `not_running` | No live daemon for that `--home`. Start one there first. Check `proxyloom --home <dir> status --json` and `<home>/proxyloom.log`. |
-| `start` fails "already running" | A healthy daemon owns that state directory. Reuse its `proxy_url`/token or stop it; use a separate `--home` for another instance. |
-| `start` fails with a log tail | Port conflict, missing dependency, invalid option, or permission issue. Retry with `--port 0 --control-port 0`; install `cryptography` for `--https`. |
-| Start fails with "HTTPS body capture needs the optional 'cryptography' package" | Install `python -m pip install "proxyloom[mitm]"` for the Python that runs the daemon, or start without `--https`. |
-| Client says proxy refused connection | Use actual `proxy_url` from `start --json`; do not assume 8080 when port `0` was requested. Ensure the client is not bypassing localhost due to `NO_PROXY`. |
-| Request returns `501` | HTTP Upgrade/WebSocket is out of scope for v1.0. Use a different proxy/tool. |
-| Request returns `502`/`504` | Proxy could not reach upstream or timed out. Get the error Flow; check target port/DNS/TLS and `--timeout`. For private upstream CA use `--upstream-ca`; do not disable verification unless explicitly approved and local. |
-| Client TLS error when `--https` is on | Client does not trust ProxyLoom CA. Give the test client `--cacert`/`cafile` pointing to `ca_cert`. Clear stale CA trust if the CA directory was regenerated. |
-| `replay` fails with status `409` | Original request body was truncated. Provide `--body`, `--body-file`, or `--body-base64`; or restart with a larger `--max-body-bytes` before capturing again. |
-| `wait` exits `124` | No matching new Flow before deadline. Confirm request actually went through the proxy, method/path/after-id filters, and try a larger timeout. |
-| Response bodies look truncated | `body_truncated: true` means capture limit was hit while forwarding still succeeded. Use `max_body_bytes` up to the message limit, or view only headers/metadata. |
-| Stale state after a crash | `status` exits `3`; `stop` removes stale state. If necessary after confirming no live daemon, remove only that task's `<home>/server.json`. Do not kill unrelated processes. |
+| `status` exits `3` / commands return `service_unavailable` | No service at the configured API URL. Run `proxyloom status --json`, check `<home>/service.json` and `<home>/proxyloom-service.log`, then start `proxyloom serve` or `proxyloom start --json`. |
+| `service_not_configured` | No token found. Start the local service under this home or set `PROXYLOOM_TOKEN` and `PROXYLOOM_API_URL` (or use `--env-file`). |
+| `unauthorized` | Token mismatch. Use the state dir the service uses or correct `.env`/env. Token never appears in command output. |
+| `invalid_arguments` | Tool arguments failed schema validation; inspect `proxyloom tools list --json` or the error message. |
+| `no_active_session` | Start one: `proxyloom proxy start --port 0 --json`, or pass `--session`. |
+| `timeout` / CLI exit `124` | No matching flow arrived (or replay exceeded timeout). Confirm proxy routing, filters, `after-id`, raise `--timeout`. |
+| `replay_failed` mentioning truncated | Provide `--body`, `--body-file`, or `--body-base64`; original request bytes were truncated at capture. |
+| `invalid_capture_file` | `-r` needs ProxyLoom JSON or NDJSON full Flow files. HAR is export-only. |
+| Client connection refused | Use actual `session.proxy_url`; don't assume 8080 with `--port 0`. Check `NO_PROXY` bypass for localhost. |
+| Client sees CA errors | Client doesn't trust the session `ca_cert`; configure `--cacert`/`cafile`; do not disable verification. |
+| Proxy returns `502`/`504` | Upstream unreachable/timeout; get the error Flow, check DNS/port/TLS and `--upstream-ca`/`--timeout`. |
+| `501` from proxy | HTTP Upgrade/WebSocket is not supported in v2.0; use another specialized tool. |
+| Lost flows after restarting serve | Sessions and in-memory flows are not inherited; export NDJSON/JSON/HAR before restarting or use the saved session journal path. |
 
-## 8. End-of-task checklist
+## 11. Cleanup checklist
 
-- Stop any daemon you started.
-- Remove any temporary CA trust you added to clients; never export `ca.key.pem`.
-- Clear or delete captured traffic that contains secrets.
-- Report concise findings, not raw sensitive payloads.
-- Mention any limitation hit (HTTPS, WebSocket, truncation, scope).
+- Stop sessions you started (`proxy stop <id>` or active) and stop a service you started (`proxyloom stop`); leave user-managed services running.
+- Remove temporary CA trust from test clients.
+- Clear/delete captures containing secrets; never commit `.env`, `token`, `service.json`, `ca.key.pem`, or exports.
+- Report concise findings and note any limitations hit (HTTPS, WebSocket, truncation, single-request connections).

@@ -1,105 +1,92 @@
-# 架构与实现说明
+# 架构与实现说明（v2.0）
 
-## 模块
+ProxyLoom v2 按“**一个通用工具层，多个薄入口**”组织，目标是让 Agent、脚本和自研应用共享同一套稳定能力。
 
 ```text
-src/proxyloom/
-├── __init__.py      公共 SDK 导出
-├── __main__.py      python -m proxyloom
-├── _version.py      版本单一来源
-├── cli.py           argparse CLI、人类可读渲染、退出码
-├── client.py        Proxy（管理生命周期）与 ProxyClient（控制 API）
-├── daemon.py        detached 启动、健康等待、状态清理、优雅停止
-├── errors.py        SDK/CLI 异常层级
-├── config.py        Settings 与状态目录解析
-├── models.py        Flow dataclass 与 wire JSON 映射
-├── store.py         FlowStore：线程安全有界内存 + NDJSON 会话日志
-├── proxy.py         asyncio 代理引擎：HTTP、CONNECT、HTTPS MITM、重放
-├── httpio.py        HTTP/1.x 严格头/体解析（Content-Length、chunked、EOF）
-├── control.py       loopback 控制 API、Bearer 鉴权、路由
-├── server.py        ProxyServer 组合根：绑定端口、状态文件、清理
-├── ca.py            cryptography 本地 CA 与叶证书缓存
-└── util.py          头归一化、压缩/文本解码、原子 JSON 文件等
+                         ┌──────────────────────────┐
+                         │   proxyloom serve        │
+                         │  (long-running, 1 user)  │
+                         │                          │
+  MCP stdio adapter ────►│  Tool HTTP API (127.0.0.1:18788)
+  (proxyloom mcp)        │        │                 │
+                         │        ▼                 │
+  one-shot CLI ─────────►│  OperationService        │
+  (proxyloom ...)        │  (common tool layer)     │
+                         │        │                 │
+  Python Workspace SDK ─►│        ▼                 │
+  (ServiceClient)        │  ProxySession(s)         │
+                         │  ProxyEngine / FlowStore │
+                         │  CA / journals / sessions│
+                         └──────────────────────────┘
+                                     │
+                                     ▼
+                             upstream HTTP/HTTPS
 ```
 
-## 运行生命周期
+## 分层
 
-1. CLI `start` 或 SDK `Proxy.start()` 校验 `Settings`，检查同 `home` 是否已有健康实例。
-2. 通过 `python -m proxyloom run ...` 启动 detached 子进程，把 stdout/stderr 写入 `<home>/proxyloom.log`。
-3. 子进程中的 `ProxyServer.start()`：
-   - 若 `--https`，加载/创建 CA（需要 `cryptography`），然后启动 `ProxyEngine`；
-   - 在 `127.0.0.1:<control_port>` 启动 `ControlServer`；
-   - 将 Token、实际端口、PID、CA 路径写入 `<home>/server.json`（原子替换，尽量 0600）。
-4. 父进程轮询 `/health`，确认后返回公开状态；后台线程回收子进程句柄。
-5. `stop` 或 `POST /shutdown` 触发 `serve_forever()` 返回；`ProxyServer.stop()` 依次关闭控制端口、代理引擎的任务、FlowStore，最后删除自己的状态文件。
+| 层 | 模块 | 责任 |
+| --- | --- | --- |
+| 工具契约 | `tool_specs.py` | 11 个工具的 JSON Schema、描述、annotations、参数校验、`ToolError`；MCP/SDK/CLI 共用 |
+| 通用工具层 | `operations.py` | `OperationService`：会话注册/生命周期、Flow 查询/等待/重放/导出、离线文件读取、CA、active session 选择、并发与错误映射 |
+| 内嵌会话 | `session.py` | `ProxySession`：在独立 asyncio 线程中运行 `ProxyEngine`+`FlowStore`，提供同步 start/stop/replay/next_flow；支持共享根 CA 与独立 journal |
+| 代理引擎 | `proxy.py`, `httpio.py` | HTTP/1.1 正向代理、CONNECT 隧道、HTTPS MITM、重放执行；严格头/体解析；Flow 构造 |
+| 数据 | `models.py`, `store.py`, `export.py` | `Flow` 模型与 wire 映射、统一 `filter_flows`、有界内存 + NDJSON journal、监听器、JSON/NDJSON/HAR 序列化 |
+| 长生命周期服务 | `service_server.py`, `service_runtime.py` | Tool HTTP API（loopback + Bearer）、服务状态文件、隔离启动/停止、后台 `start` 辅助 |
+| 客户端传输 | `service_client.py` | 配置发现（arg/env/.env/service.json/token）、`ServiceClient`：每个操作一个 HTTP 请求，统一 `ToolError` |
+| MCP 适配 | `mcp.py` | 零依赖 MCP stdio Server（2025-06-18 / 2025-11-25 经典协议），每请求线程并发，工具调用转发到服务 |
+| 一次性 CLI | `cli.py` | `serve/start/status/stop/mcp/tools/proxy/flows/ca`；普通命令处理一次请求、打印、退出；旧 `run` 兼容保留 |
+| Python SDK | `workspace.py` | `Workspace`：`ServiceClient` 的薄封装，返回 Flow / dict；`call_tool` 可直达未来工具 |
+| v1 兼容层 | `server.py`, `control.py`, `daemon.py`, `client.py` | v1 `ProxyServer`/控制 REST/`Proxy`/`ProxyClient` 原样保留；仅旧 SDK 和 `proxyloom run` 使用 |
 
-`--port 0` 和 `--control-port 0` 由操作系统分配实际端口，`server.json` 与 `start --json` 报告真实值。
+入口层不包含代理协议或业务逻辑：MCP 参数经 `ToolError`/`ToolCallResult` 映射，CLI 只做选项解析/人类可读渲染/退出码，SDK 只做类型转换。新增一个能力时，在 `operations.py` + `tool_specs.py` 添加 handler 和 schema，CLI 的 `tools call`、MCP 与 SDK 的 `call_tool` 自动可用；再按需为某个入口加专用命令或便捷方法即可。
 
-## 连接处理
+## 会话模型
 
-- 代理对每个客户端连接读取**一个** HTTP 请求（或 CONNECT），处理完后发送 `Connection: close` 并关闭连接。
-- 上行请求统一发送 `Connection: close`，不重用上游连接。这样简化了请求边界与失败隔离；高并发或长连接场景不是本版本的目标。
-- HTTP 请求行接受 absolute-form（`GET http://host/path HTTP/1.1`）和经 CONNECT 隧道内的 origin-form（`GET /path HTTP/1.1`）。普通代理请求没有 `Host` 且不是 absolute URL 时返回 `400`。
-- 请求体：严格解析 `Content-Length` 或 `Transfer-Encoding: chunked`；两者同时出现、冲突长度、超限或畸形分块会被拒绝。`Expect: 100-continue` 在读取正文前向客户端发送 `100 Continue`。
-- 响应体：支持 `Content-Length`、chunked、无框架头时读到连接关闭；`HEAD`/`1xx`/`204`/`205`/`304` 按无正文处理；跳过 `100`/`103` 等 interim 响应。`101 Switching Protocols` 被拒绝。
-- 转发到客户端时：去掉 hop-by-hop 头，解块后的正文重新加 `Content-Length`，保留 `Content-Encoding` 与原始字节。`Set-Cookie` 的多值在 Flow 里用换行分隔，避免丢失。
-- 请求体先完整读入内存（上限 `max_message_bytes`，默认 16 MiB），再完整接收上游响应体后写回客户端。超过上限的请求可能直接返回 `413` 并关闭；超限响应导致 `502` 错误记录。这个取舍换取稳定记录和重放。
+- `proxyloom serve` 默认创建一个代理会话（`--no-default-proxy` 可禁用）；`proxy_start` 工具可创建额外会话。默认端口 `8080`，额外会话默认 `port=0` 自动分配。
+- 每个会话由 `ProxySession` 在独立 asyncio 线程中运行，拥有自己的 `FlowStore` 与 `session_dir = <home>/sessions/<session_id>`。
+- 根状态目录 `<home>` 保存共享 CA（`ca/`）、token、`service.json`；`--https` 会话的 CA 在多次会话/重启间复用，客户端只需信任一次。
+- 最近启动的会话为 active；`flows_*` 未指定 `session_id` 时作用于 active。停止 active 后回退到最近启动的剩余会话。
+- `service` 进程生命周期内会话存在；重启服务不继承活动会话。每个会话的 `journal_path` 是 NDJSON 持久记录，可用于离线 `-r/--read-flows`。
+- 请求由服务转给工具层时通过工作线程执行，所以 `flows_wait` 的阻塞不会挡住其它 API 请求。
 
-## 记录模型
+## 配置与鉴权
 
-`Flow` 是核心模型。HTTP Flow 保存请求/响应头（转小写；重复值按逗号、Cookie 用 `; `、Set-Cookie 用换行合并）和可捕获的原始字节。`max_body_bytes` 只限制**存储**的字节数，不截断转发流量；`body_truncated` 表示捕获不完整。
+`serve` 解析顺序：环境变量 > `.env`（cwd 或 `--env-file`）> 既有 `<home>/token` > 新生成随机 Token。Token 写入 `<home>/token`（0600），并随 `service.json`（0600）保存实际 API 端口、pid、默认会话 id 等。CLI/MCP/SDK 用同一 `resolve_client_config`：显式参数 > 进程环境 > `.env` > `service.json`/`token` > 默认 `http://127.0.0.1:18788`。Token 永不出现在 JSON 输出或日志中；CLI 不提供 `--token` 参数（避免进程列表/历史泄露），SDK 可显式传 token。
 
-`Flow.to_dict()` 输出 canonical JSON：原始字节的 base64、文本解码视图、可选 JSON 解析。`Flow.from_dict()` 重建 dataclass。
+Tool API 除 `/health` 外全部校验 `Authorization: Bearer <token>`（`hmac.compare_digest`）。API 只绑定回环地址。
 
-`FlowStore` 在单个 asyncio 事件循环线程中被调用，同时加 `RLock` 以防未来线程使用。它维护：
+## 一次性 CLI 与其他入口的关系
 
-- `OrderedDict` 内存窗口（最多 `max_flows`），超过时丢弃最旧条目并增加 `dropped`；
-- 一个 append 模式打开的 `flows.ndjson` 会话日志（创建时截断/覆盖），每条完整 Flow 一行；
-- 单调递增 ID `f_000001`；`flows clear` 清空内存并截断日志，但 ID 不回到 000001，避免已引用 ID 混淆。
+- 普通 CLI 命令（`status/flows/proxy/ca/tools/mcp` 除外）每次调用：读配置 → 构造 `ServiceClient` → 发送一个 HTTP 请求（`/v1/status`、`/v1/tools` 或 `/v1/tools/<name>`）→ 输出 JSON/人类可读结果 → 立刻退出。没有守护/会话上下文保存在 CLI 进程中，不依赖 TTY；读操作可重复调用。
+- MCP stdio 是 Agent 宿主持有的常驻适配进程，但本身不持有代理或 Flow 状态；每次 `tools/call` 是一个服务 HTTP 请求。它支持多个并发调用（例如等待 Flow 的同时列出会话）。
+- SDK `Workspace` 是 `ServiceClient` 的薄封装；每次方法调用同样是一个工具请求。`call_tool` 可用于未来扩展。
+- 唯一的 CLI 例外是生命周期管理：`serve` 本身就是长生命周期服务；`start/status/stop` 是可选的本机控制便利；`run` 是 v1 兼容。旧 `Proxy`/`ProxyClient` 仍走 v1 守护进程/控制 API，不与 v2 服务混用。
 
-重新启动代理会开始新会话，旧 Flow 不再通过 API 可查（旧日志文件被覆盖）。
+## 服务端 HTTP API 细节
 
-## CONNECT 与 HTTPS MITM
+- `GET /health`（无鉴权）、`GET /v1/status`、`GET /v1/tools`、`POST /v1/tools/{name}`、`POST /v1/shutdown`。
+- 工具调用应答信封：`{"ok":true,"tool":name,"result":payload}` 或 HTTP 200 `{"ok":false,"tool":name,"error":{code,message,details?}}`；参数/业务错误统一 `ToolError`，MCP 映射 `isError:true`，CLI 输出到 stderr 并按 `timeout` 映射 124。
+- 完整端点、Schema 与来源选择规则见 [control-api.md](control-api.md)。
 
-### 不透明隧道（默认）
+## 代理引擎摘要（沿自 v1）
 
-收到 CONNECT 后，先连接上游目标再返回 `200 Connection Established`，然后在两个方向搬运字节并计数；一侧 EOF 时对另一侧半关闭，等待上游到客户端的结束。记录 `kind: "tunnel"` 的 Flow。连接失败时返回 `502`/`504` 并记录无 `status` 的错误 Flow。
-
-### `--https` 拦截
-
-1. 根据 CONNECT 的主机名/IP，通过本地 CA 获取缓存的 TLS 服务器上下文：RSA 2048 叶证书、SAN 匹配 DNS 或 IP、90 天有效期、服务器认证 EKU、TLS 1.2 最低版本、ALPN `http/1.1`。
-2. 向客户端返回 200，再 `StreamWriter.start_tls(server_context)` 完成客户端侧握手。失败会被记录为 `kind: "tunnel"`、带 `client TLS handshake failed` 错误的 Flow。
-3. 在解密的流上读取一个 HTTP/1.1 请求，走与明文相同的 HTTP 交换逻辑，但 `scheme="https"`、`mitm=True`；上游使用 `ssl.create_default_context()`（可加 `--upstream-ca` 或测试时 `--insecure-upstream`）并校验主机名。
-4. 成功的 MITM 请求只记录一条 `kind: "http"` 的 Flow，不额外记录成功的 CONNECT 隧道。
-
-使用 `cryptography` 生成/加载密钥和证书，文件写入 `<home>/ca`；未安装时只有 `--https`/`ca init` 报可操作的错误，基础代理仍可运行。
-
-## 重放
-
-重放不经过代理监听端口，而是由代理引擎直接把原请求（新的连接）发往原上游：
-
-- 输入是原 Flow 的 method、scheme/host/port/path 与完整捕获的请求体；若原请求体被截断则要求显式提供完整覆盖。
-- 合并头覆盖后去掉 hop-by-hop 与旧的 `Content-Length`，重新计算长度并加 `Connection: close`。
-- 发起新交换，写入一条 `source="replay"`、`replay_of=<原id>` 的新 Flow，绝不修改原 Flow。
-- 控制 API 等待上游请求完成（最长上游超时）后才返回新 Flow；上游网络失败记录为带 `error` 的新 Flow。
-
-隧道 Flow 无法重放。
+- 仅 HTTP/1.0、HTTP/1.1；每客户端连接一条请求后 `Connection: close`；上游连接也在每次请求后关闭。请求/响应完整缓冲（默认 max_message 16 MiB），存储正文默认截断到 1 MiB 并标记 `body_truncated`；转发不受存储截断影响。
+- 请求体支持 Content-Length/chunked、100-continue；响应支持 Length/chunked/EOF、HEAD/204/304/205；跳过 interim 1xx；拒绝协议升级（501，记录错误 Flow）。
+- CONNECT 默认不透明中继并计字节；`--https` 时使用本地 CA 按主机签发叶证书、终止 TLS、校验上游（系统库 + 可选 `--upstream-ca` / `--insecure-upstream`），然后使用同一 HTTP 交换逻辑并标记 `mitm=true`。
+- 重放直接连原上游，不经过本地代理；`ProxyEngine.replay_flow(original)` 支持离线加载的 Flow，产生新的 `replay_of` Flow，不修改原 Flow；截断的原始请求体必须显式提供覆盖。隧道不可重放。
+- 记录模型/Flow wire 格式保持 v1，仅 HAR creator 版本随 `2.0.0`；因此旧导出的 JSON/NDJSON 仍可被离线工具阅读（要求完整 Flow 对象且含 `id/kind`）。
 
 ## 安全边界
 
-- 代理默认仅绑定 `127.0.0.1`；控制 API 永远仅绑定 `127.0.0.1`。
-- 状态文件与私钥采用尽力而为的 0600 权限（Windows 上受 ACL 继承影响）。
-- 没有任意的请求改写/注入规则、脚本引擎或对公网开放的管理控制台。这个版本专注于可审计的捕获、查询与重放。
-- 错误响应不回显 Token 或请求正文；日志记录错误类型而非完整正文。
+- 服务 API 永远绑定 `127.0.0.1`；代理默认 `127.0.0.1`，会话 `host` 参数可改但风险自负。
+- 状态目录包含 token、私钥、抓包正文；需保护。`generate` CA 不会自动安装进信任库。`--insecure-upstream` 只用于已授权本地测试。
+- 浏览器/CORS/多租户/远程 MCP 均不在范围内；服务是单机单用户调试工具。
+- 不实现 HTTP/2、HTTP/3、WebSocket/Upgrade、SOCKS、透明捕获、按进程/PID 捕获、UDP、Brotli 文本解码；参考项目 `generic-sniffer` 的 WS/WSS/进程捕获能力仍由其自身提供，ProxyLoom 是独立实现，不打包 SunnyNet DLL。
 
-## 与参考项目 `generic-sniffer` 的取舍
+## 扩展点
 
-| 参考项目 | ProxyLoom v1.0 |
-| --- | --- |
-| Windows x64 + SunnyNet64.dll，进程可按名称/PID 锁定 | 纯 Python，跨平台；只处理显式代理流量 |
-| HTTP/HTTPS/WS/WSS 帧级捕获 | HTTP/1.1 + CONNECT；HTTPS 可选 MITM；WebSocket/Upgrade 明确 `501` |
-| .syn/.syn3/.sy4 导入导出与 protobuf 探测 | 不兼容官方记录格式；JSON/NDJSON/HAR；不解码 protobuf |
-| 进程内 SDK + 回调，CLI 以前台为主 | 本地守护进程 + 受鉴权控制 API + managed SDK + 机器可读 CLI + Skills + 重放 |
-| 安装 SunnyNet 系统证书、设置 IE 代理 | 明确显式 `--https`；不自动安装 CA/改系统代理 |
-
-需要进程级或 WebSocket 帧级捕获时，ProxyLoom 不是替代品；两者可以共存：用专用工具做深度协议捕获，用 ProxyLoom 给 Agent/应用提供统一的 HTTP 调试接口。
+1. 在 `tool_specs.py` 增加 `ToolSpec` 与 JSON Schema（含 annotations）。
+2. 在 `operations.py` 增加 `_tool_<name>`，必要时增加会话/引擎能力。
+3. 自动获得：`/v1/tools`、`/v1/tools/<name>`、MCP `tools/list`/`tools/call`、CLI `tools list`/`tools call`、SDK `Workspace.call_tool`。需要更好的人机体验时，再在 CLI 添加专用子命令、在 `Workspace` 添加薄方法。
+4. 为契约和端到端流程添加测试；更新 `docs/control-api.md`、技能参考和 CHANGELOG。

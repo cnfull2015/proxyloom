@@ -1,131 +1,152 @@
-# Agent 与应用集成指南
+# Agent 与应用集成指南（v2.0）
 
-ProxyLoom 为四类调用方提供同一套能力：Agent Skills、命令行、Python SDK、以及任意语言都可用的本地控制 API。
+ProxyLoom v2 的集成核心是“**一个本地服务 + 多个薄入口**”：
 
-## 1. 选择集成方式
+| 形态 | 生命周期 | 典型使用方 | 入口 |
+| --- | --- | --- | --- |
+| `proxyloom serve` | 长生命周期，持有代理会话、Flow、CA、工具 API | 部署在终端/服务管理器/本机开发环境 | `serve`（`start` 是后台便利封装） |
+| MCP stdio | 会话级常驻，连接 Agent 宿主 | 支持 MCP 的 Codex、WorkBuddy、DeepSeek Harness 等 | `proxyloom mcp` |
+| 一次性 CLI | 每次调用一个新进程，执行一个命令，输出后立即退出 | 任何能执行 shell 的 Agent、脚本、人工排障 | `proxyloom ...` |
+| Python SDK | 进程内客户端，每次方法调用一个服务请求 | 自研 Python Agent/应用 | `Workspace(...)` |
 
-| 调用方 | 推荐方式 | 入口 |
-| --- | --- | --- |
-| Codex、WorkBuddy、DeepSeek Harness 等 Agent | Skill + CLI `--json` | [`skills/proxyloom/SKILL.md`](../skills/proxyloom/SKILL.md) |
-| Shell 脚本、CI、测试包装 | CLI | `proxyloom start/status/flows/wait/replay/stop` |
-| Python 应用 | SDK | `from proxyloom import Proxy, ProxyClient` |
-| Node、Go、Java 等其它应用 | 控制 API 或子进程调用 CLI | `control_url` + `server.json` Token |
+**一次性不等于功能缩减**：CLI 可以无限次调用、可用于循环/分页/重试；只是每次调用无状态、不依赖 TTY 或常驻 shell。
 
-## 2. 给 Agent 安装 Skill
+## 1. 一次性 CLI 的调用模型
 
-技能包在 [`skills/proxyloom/`](../skills/proxyloom/SKILL.md)，包含：
+```powershell
+proxyloom --json proxy list
+proxyloom --json flows list --method POST --limit 5
+proxyloom --json flows get f_000002
+proxyloom --json flows replay f_000002 --header "X-Debug: agent" --body '{"probe":true}'
+proxyloom --json flows wait --after-id f_000002 --timeout 10
+```
 
-- `SKILL.md`：触发条件、标准流程、HTTPS 授权要求、安全边界、已知限制。
-- `references/cli.md`：CLI 参数、JSON 输出和退出码。
-- `references/sdk.md`：SDK 与控制 API。
-- `references/workflows.md`：常见调试/重放/清理配方。
+每次调用会：
 
-通用安装步骤：
+1. 读取 `--home` / 环境变量 / `.env` / `<home>/service.json` 与服务 Token；
+2. 向本地 `proxyloom serve` API（默认 `http://127.0.0.1:18788`）发送一个 HTTP 请求（管理命令或 `tools call` 同样映射）；
+3. 输出 JSON（`--json`）或可读结果；
+4. 返回退出码并结束。
 
-1. 在 Agent 执行命令的环境里安装 ProxyLoom（含 `mitm` 可选依赖），确认 `proxyloom --version` 或 `python -m proxyloom --version` 可用。
-2. 将**整个** `skills/proxyloom/` 文件夹复制或导入到该 Agent 的 Skills 目录/管理界面。不同客户端的发现目录会随版本和 Profile 变化；常见约定是 `~/.agents/skills/<skill-name>/` 或各客户端自己的 `skills/` 目录，请以客户端实际文档或设置为准。
-3. 刷新技能列表，向 Agent 提出具体任务，例如：
+退出码：`0` 成功，`1` 运行/配置/API/工具错误，`2` 用法错误，`3` `status` 未运行，`124` 等待超时，`130` 中断。`--json` 错误写到 stderr：`{"error":{"code":"...","message":"..."}}`。Agent 不应解析人类表格；始终使用 `--json`。
 
-   > 使用 proxyloom 技能，用独立的 home 启动代理，抓取 `curl` 对 `http://127.0.0.1:9000/api/items` 的请求，确认响应 JSON 中 `status == "ok"`，然后停止代理。
+`--api-url`、`--home`、`--env-file` 可放在命令前或后；Token 只通过 env/.env/`service.json` 提供（无 `--token` 参数，避免泄露）。
 
-客户端说明：
+## 2. 部署配置与 `.env`
 
-- **Codex**：把文件夹放到其配置的 skills 目录（使用 Agent Skills 约定的版本会读取 `SKILL.md`）；重启会话或刷新技能后使用。
-- **WorkBuddy**：通过其技能/扩展管理导入该文件夹，或复制到它的本地技能目录；技能正文不依赖任何专有接口。
-- **DeepSeek Harness**：让该文件夹对当前 Profile/会话的技能发现机制可见（使用其技能目录配置或导入方式）；具体路径随安装版本变化。技能只调用 `proxyloom` CLI，不依赖 DSH 内部 API。
-- 其它 Agent：只要能读取本地 `SKILL.md` 或把其内容加入指令，就能使用。
+服务端（`serve`）：
+- 默认 API：`127.0.0.1:18788`；默认代理会话：`127.0.0.1:8080`。
+- 首次启动若未提供 `PROXYLOOM_TOKEN`，生成随机 Token，写入 `<home>/token` 和 `<home>/service.json`（0600）；以后同 home 复用。
+- 如需显式部署配置，可在服务进程环境或 `.env` 中设置 `PROXYLOOM_TOKEN` 和 `PROXYLOOM_API_URL`（后者用于客户端；服务端 API 端口由 `--api-port` 控制）。
 
-环境提示：守护进程在子进程中运行，会使用启动它的 Python 环境。若 `proxyloom start --https` 报缺少 `cryptography`，请在实际运行命令的同一个 Python 环境里安装 `proxyloom[mitm]`。
+客户端（CLI / MCP / SDK）配置优先级：
+`显式参数 > 进程环境 > .env（cwd 或 --env-file / PROXYLOOM_ENV_FILE）> <home>/service.json / token > 默认值`。
 
-## 3. 给 Agent 的任务约定
+```dotenv
+# 示例，不要提交真实 Token
+PROXYLOOM_HOME=C:\work\proxyloom-state
+PROXYLOOM_API_URL=http://127.0.0.1:18788
+PROXYLOOM_TOKEN=replace-with-your-secret
+```
 
-建议在提示词中明确：
+- `.env` 支持 `KEY=VALUE`、可选 `export `、引号、`#` 注释。
+- 不设置任何配置时，只要服务与客户端使用同一个默认 `--home`（或通过 `--env-file` 共享 `PROXYLOOM_HOME`），本地 CLI 会从 `service.json` 自动发现 URL 与 Token，零配置即可使用。
+- 使用自定义 URL 时，如果 `.env` 的 URL 与本地 `service.json` 不一致，客户端不会误用本地 Token；需要同时在 env/.env 提供正确 Token。
+- 永远不要将 `service.json`、`token`、`.env` 或导出的 Flow 提交到 Git。
 
-- 允许调试的目标 URL/主机和授权范围。
-- 用独立的 `--home`，用 `--port 0 --control-port 0` 避免端口冲突。
-- 是否允许开启 HTTPS 抓包；如果允许，客户端是否允许临时信任本地 CA。
-- 抓取哪些请求（method/path/host），需要检查或重放哪些字段。
-- 结束时要 `stop`，并清理/导出哪些数据。
-
-技能内置的建议流程：
+## 3. 启动与排障流程（Agent 推荐）
 
 ```bash
-proxyloom --home .proxyloom-agent --json start --port 0 --control-port 0
-# 解析 proxy_url；让客户端经 proxy_url 发送请求
-proxyloom --home .proxyloom-agent --json wait --after-id f_000000 --method POST --path /api --timeout 10
-proxyloom --home .proxyloom-agent --json flows get f_000001
-proxyloom --home .proxyloom-agent --json replay f_000001 --header "X-Debug: agent"
-proxyloom --home .proxyloom-agent stop
+proxyloom status --json            # 0=运行；3=未运行
+# 若未运行且已获授权，可用后台便利（或由用户/服务管理器运行 serve）
+proxyloom start --json             # 等就绪，输出 api.url、sessions、proxy_url、pid 等，不含 Token
+# 或直接运行：proxyloom serve
 ```
 
-多个 Agent 同时运行时，每个 Agent 使用自己的 `--home`，不要共享 `server.json`、抓包日志或 CA 目录。
+- `start` 是 v2 的 detached 便利命令，启动 `serve` 子进程并等待就绪。它属于生命周期管理，不是每个工具的调用方式。若服务是用户/系统部署的，不要随意执行 `start`/`stop`。
+- 默认服务已经有一个代理会话；需要独立会话时用 `proxyloom --json proxy start --port 0`，记住 `session_id` 与 `proxy_url`。
+- 只让被测客户端显式走 `proxy_url`（`curl --proxy ...` / 客户端 proxies 配置）。不要改系统代理。很多客户端会因 `NO_PROXY=localhost,127.0.0.1` 绕过本机上游；测试时显式覆盖。
+- 完成后 `proxy stop <id>`（若自己创建）和 `stop`（若自己启动服务）。
 
-## 4. Python 应用集成
+## 4. 给 Agent 安装 Skill
 
-```python
-from proxyloom import Proxy
-
-with Proxy(home=".proxyloom-app", port=0, https=False) as proxy:
-    print(proxy.url)
-    # 将 proxy.url 传给被测 HTTP 客户端，然后发请求
-    flow = proxy.wait_for(lambda f: f.path.startswith("/api/"), timeout=15)
-    print(flow.status, flow.response_json)
-```
-
-如果应用不是 Python 进程，可以让同一个应用生命周期管理器调用 CLI：
+技能包：[`skills/proxyloom/`](../skills/proxyloom/SKILL.md)。结构：
 
 ```text
-proxyloom --home <dir> --json start --port 0 --control-port 0
-proxyloom --home <dir> status --json
-proxyloom --home <dir> stop
+skills/proxyloom/
+├── SKILL.md                   # 触发条件、标准流程、HTTPS 权限、安全、限制
+└── references/
+    ├── cli.md                 # 服务生命周期、一次性命令、JSON、退出码
+    ├── sdk.md                 # Workspace / ServiceClient / Flow
+    └── workflows.md           # 端到端 MCP/CLI/SDK 配方与排障
 ```
 
-从 `start --json` 的 `proxy_url` 配置被测客户端，从 `control_url` 和状态文件里的 Token 调用控制 API。不要将 Token 写进日志、URL 查询参数或前端页面。
+通用步骤：
 
-## 5. 非 Python 应用通过控制 API 接入
+1. 在 Agent 执行命令的环境安装 ProxyLoom（含 `mitm` 可选依赖），确认 `proxyloom --version`（或 `python -m proxyloom --version`）可用。
+2. 将**整个** `skills/proxyloom/` 目录复制或导入 Agent 的 Skills 目录/管理界面。发现路径随客户端版本与配置变化；常见约定是 `~/.agents/skills/<name>/` 或客户端专属 `skills/` 目录，请以实际客户端设置为准。
+3. 刷新技能列表，然后给出具体任务，例如：
 
-`start` 之后读取 `<home>/server.json`：
+> 使用 proxyloom 技能：确认本地服务在运行；通过 `proxy_url` 抓取 `curl` 对 `http://127.0.0.1:9000/api/items` 的请求；确认响应 JSON 的 `status == "ok"`；必要时重放；完成后停止你创建的会话。
 
-```json
-{
-  "control_url": "http://127.0.0.1:52342",
-  "control_token": "<secret>",
-  "proxy_url": "http://127.0.0.1:52341"
-}
+- **Codex**：放入其配置的 skills 目录（支持 Agent Skills 约定的版本读取 `SKILL.md`）；同时可在其 MCP 设置里加入 `proxyloom mcp` 以获得结构化工具。
+- **WorkBuddy**：通过技能管理导入该文件夹/按客户端 MCP 设置添加 stdio server；技能和 MCP 工具都会调用同一个本地服务。
+- **DeepSeek Harness**：让文件夹对当前 Profile/会话的技能发现机制可见（路径随版本/Profile 变化），并在需要时配置 `proxyloom mcp`；技能也能仅依赖 CLI 工作。
+- 其它 Agent：能读取本地 `SKILL.md` 或把其内容加入指令即可；不支持 MCP 时 CLI 是兜底通道。
+
+## 5. MCP 接入
+
+完整协议说明见 [mcp.md](mcp.md)。最小步骤：
+
+1. `proxyloom serve`（或 `start`）。
+2. 在 MCP 宿主添加 stdio server：
+   ```json
+   {"mcpServers":{"proxyloom":{"command":"proxyloom","args":["mcp"]}}}
+   ```
+   不在 PATH 的 Python 环境可用：`{"command":"python","args":["-m","proxyloom","mcp","--home","C:\\work\\proxyloom-state"]}`。
+3. 宿主初始化后会看到 11 个工具：`proxy_start/list/stop`、`flows_list/get/wait/replay/clear/export`、`ca_show/init`。每个工具调用映射到一次本地服务 HTTP 请求；MCP 进程重启不会丢失代理会话（状态在服务里）。
+4. MCP 支持经典协议 `2025-11-25` / `2025-06-18`；未知版本协商回 `2025-11-25`。不支持 resources/prompts/sampling，也不支持 2026-07-28 的新无状态协议。
+
+## 6. Python 应用集成（SDK）
+
+```python
+from proxyloom import Workspace
+
+ws = Workspace(home=".proxyloom-dev")        # 服务已运行
+session = ws.start_proxy(port=0)
+try:
+    # 把 session["proxy_url"] 交给被测客户端并发送请求
+    flow = ws.wait_for_flow(after_id="f_000000", path="/api/", timeout=15)
+    print(flow.status, flow.response_json)
+    replayed = ws.replay_flow(flow.id, headers={"X-Debug": "sdk"}, body=b"probe")
+    ws.export_flows(format="har", output_path="captures/run.har")
+finally:
+    ws.stop_proxy(session["session_id"])
 ```
 
-每次请求带 `Authorization: Bearer <control_token>`（只有 `/health` 不需要）。Node.js 18+ 示例：
+- 仅使用 Python 标准库；每个方法一个 HTTP 工具请求，`ToolError` 统一错误。
+- 需要新/高级工具时使用 `ws.call_tool(name, arguments)`（与 MCP `tools/call` 完全一致）。
+- 旧 `Proxy` / `ProxyClient` 类仍可用但属于 v1 legacy daemon 模式，不应与新 `serve` 混用。详见 [SDK 参考](sdk.md)。
 
-```javascript
-import fs from "node:fs";
-import path from "node:path";
+## 7. 其它语言应用
 
-const home = process.env.PROXYLOOM_HOME ?? path.join(process.env.HOME ?? process.env.USERPROFILE, ".proxyloom");
-const state = JSON.parse(fs.readFileSync(path.join(home, "server.json"), "utf8"));
-const headers = { Authorization: `Bearer ${state.control_token}` };
+任意能发 HTTP 或启动子进程的语言都可集成：
 
-const list = await (await fetch(`${state.control_url}/flows?limit=20`, { headers })).json();
-console.log(list.flows.map(f => `${f.id} ${f.status} ${f.method} ${f.url}`));
+1. 读取配置（推荐）：进程环境中的 `PROXYLOOM_API_URL`、`PROXYLOOM_TOKEN`，或读取 `<home>/service.json` 的 `api_url`/`token`，或调用 CLI `--json`。
+2. 直接 HTTP：
+   - `GET /v1/status`、`GET /v1/tools`（Bearer）
+   - `POST /v1/tools/{name}`，JSON 参数，响应 `{"ok":true,"result":...}` / `{"ok":false,"error":...}`
+   - `POST /v1/shutdown`（通常只给管理脚本使用）
+3. 详细请求/响应格式与工具表见 [control-api.md](control-api.md)。MCP 客户端可直接用 MCP；不需要 MCP 的语言直接 HTTP 或 CLI 即可。
+4. 注意：API 是 loopback 单机接口，不要暴露到网络；Token 不进 URL 查询串/前端/日志。
 
-const one = await (await fetch(`${state.control_url}/flows/${list.flows[0].id}`, { headers })).json();
-console.log(one.flow.response?.body_json);
+## 8. 多 Agent/多任务约定
 
-// 重放（body_base64 可选；不传则使用原始请求体）
-const replay = await (await fetch(`${state.control_url}/replay`, {
-  method: "POST",
-  headers: { ...headers, "Content-Type": "application/json" },
-  body: JSON.stringify({ id: list.flows[0].id, headers: { "X-Debug": "node-app" } }),
-})).json();
-console.log(replay.flow.id, replay.flow.replay_of);
-```
+- 一个服务进程可管理多个代理会话：`proxy_start` 创建，`session_id` 区分，`flows_*` 传 `session_id`；未指定时作用于“最近启动的 active 会话”。不同任务最好各自 `proxy start --port 0`，结束后停掉自己的会话。
+- 多实例部署（不同端口/状态）用独立 `--home` 和 `--api-port`；不要共享 `service.json`、token、journal 或 CA（除非有意共享 CA 信任）。
+- `after_id` 用于并发流量下只等待自己的新 Flow；`flows clear` 只作用于指定/active 会话，不会清空其它活动会话。
+- 只停止自己启动的服务；用户部署的服务保持运行。
 
-接口清单与错误格式见 [control-api.md](control-api.md)。控制 API 只绑定本机回环，无 CORS 支持，不应暴露给浏览器或公网。
+## 9. HTTPS 信任
 
-## 6. 让应用客户端走代理
-
-- `curl`：`curl --proxy http://127.0.0.1:8080 http://127.0.0.1:9000/api/items`。
-- Python `http.client`：连接到代理的 `host:port`，HTTP 请求行使用绝对 URL（`GET http://host:port/path HTTP/1.1`），`Host` 头指向目标；HTTPS 用 `HTTPSConnection(proxy_host, proxy_port)` + `set_tunnel(target_host, target_port)`，并给 `SSLContext` 配置需要的 CA。
-- Python `urllib`/`requests`/Node 库等会读取环境或显式 `proxies` 配置，并且可能因 `NO_PROXY`/`no_proxy` 自动绕过 `localhost`、`127.0.0.1`。测试本机服务时请为被测客户端显式指定代理并临时清除/覆盖绕过规则。
-- 本版本不自动改系统代理，也不建议这样做；只让需要调试的进程/客户端走代理。
-
-HTTPS 客户端信任配置见 [https-mitm.md](https-mitm.md)。
+客户端加密流量的授权与 CA 信任细节见 [https-mitm.md](https-mitm.md)。要点：必须显式 `--https`；ProxyLoom 不自动安装 CA；只在测试客户端信任 `ca_cert`；内部上游 CA 用 `--upstream-ca`；`--insecure-upstream` 仅限受控本地测试；完成调试后移除信任并保护 `ca.key.pem`。

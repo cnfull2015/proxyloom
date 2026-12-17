@@ -154,6 +154,41 @@ proxyloom --json ca init
 
 These are one-shot tool calls (`ca_show`, `ca_init`) to the running service. `ca_show` returns `exists`, `cert_path`, `key_path`, `directory`, `fingerprint_sha256`. `ca_init` creates the local CA if missing (requires `cryptography`; error code `unavailable` otherwise). `serve --https`/`proxy start --https` initialize it automatically. ProxyLoom never installs it into the system trust store.
 
+## SunnyNet Full backend
+
+All Sunny operations are one-shot tool calls to `serve`; the native Full session and events live in the service. The bundled runtime is Windows x64 (official SunnyNet Full v1.5.2); on other platforms `sunny start` returns `sunny_unavailable` and the pure-Python commands keep working. Full parameters/events/security boundaries: [sunny.md](sunny.md).
+
+```bash
+proxyloom --json sunny start [--port 0] [--install-cert] [--set-ie-proxy] [--random-ja3]
+   [--process-name chrome.exe ...] [--process-pid 123 ...] [--all-process] [--driver-mode 0|1|2]
+   [--script CODE | --script-file FILE] [--proxy-url URL] [--proxy-timeout 30]
+   [--dns-server IP] [--out-router-ip IP] [--must-tcp|--no-must-tcp] [--disable-tcp] [--disable-udp]
+   [--hold http,websocket,wss,tcp,udp ...] [--hold-timeout-ms 5000] [--max-events 5000] [--max-body-bytes 1048576]
+proxyloom --json sunny list [SESSION]
+proxyloom --json sunny stop [SESSION]
+proxyloom --json sunny events list [--session ID] [--protocol http|websocket|wss|tcp|udp|script]
+   [--event-type request|response|send|receive|...] [--url SUBSTR] [--method M] [--pid N] [--message-type text|binary|...]
+   [--search TEXT] [--after-id se_000001] [--limit 50] [--full]
+proxyloom --json sunny events get [--session ID] EVENT_ID
+proxyloom --json sunny events wait [--session ID] [--after-id se_000000] [filters] [--timeout 10]
+proxyloom --json sunny events clear [--session ID]
+proxyloom --json sunny events export [FILE] [--format json|ndjson] [--limit 5000] [filters]
+proxyloom --json sunny script set [--session ID] (--code CODE | --code-file FILE) [--page PAGE]
+proxyloom --json sunny release EVENT_ID [--session ID]
+proxyloom --json sunny object create [--session ID] --kind cert_manager|http_client|queue [--identifier QUEUE_ID]
+proxyloom --json sunny object release [--session ID] OBJECT_ID
+proxyloom --json sunny call [--session ID] --target session|event|object|tcp_tools|udp_tools|websocket_tools|tools \
+   --method METHOD [--args '[...]' | --args-file FILE] [--event-id ID --object event|request|response] [--object-id ID]
+proxyloom --json sunny catalog [--session ID]
+```
+
+- `sunny start` returns `{"session": {...}}` with `session_id` (`ss_...`), `proxy_url`, `sdk_version` (`1.5.2`), `engine_version` (`2026-12-02`), `script_supported`, `journal_path`, `options`, `events` stats. Options `--install-cert`, `--set-ie-proxy`, process/driver capture are privileged explicit opt-ins; failures return clear error codes (`sunny_cert_failed`, `sunny_driver_failed`, `sunny_unavailable`, ...).
+- `sunny events wait` returns the full event (also on timeout, exit 124 per common timeout rule). `--after-id` excludes older events. Held events are visible while paused.
+- `sunny events export` with no file or `-` writes JSON/NDJSON to stdout. JSON envelope has `sdk_version`, `session_id`, `events`; NDJSON is one complete event per line. No HAR/offline Sunny import.
+- `sunny call --args` is a JSON array of positional arguments. Tag bytes as `{"$bytes_text":"..."}` or `{"$bytes_base64":"..."}` and SDK objects as `{"$object_id":"so_..."}`. Use `sunny catalog --json` for all method names/signatures. `target=event` requires `--event-id`; `target=object` requires `--object-id`.
+- Holds: start with `--hold http` (repeatable/comma-separated), wait for a held event, mutate via `sunny call --target event`, then `sunny release EVENT_ID`. If timeout expires, traffic continues and event has `hold_expired=true`.
+- `sunny events` covers `se_` events (all protocols); it does not read `flows_*` Flow files/HAR. `sunny events` and `sunny list` accept `--session ID`; without it the active Sunny session is used.
+
 ## MCP adapter
 
 ```bash
@@ -170,7 +205,7 @@ proxyloom --json tools call proxy_start --args '{"port":0}'
 proxyloom --json tools call proxy_start --args-file start.json
 ```
 
-`tools list` returns the 11 MCP-compatible tool definitions (name, title, description, inputSchema, annotations). `tools call` validates the JSON object locally and invokes exactly that tool via one POST. The same names are used by MCP, CLI, SDK `Workspace.call_tool`, and the HTTP API.
+`tools list` returns the 25 MCP-compatible tool definitions (name, title, description, inputSchema, annotations). `tools call` validates the JSON object locally and invokes exactly that tool via one POST. The same names are used by MCP, CLI, SDK `Workspace.call_tool`, and the HTTP API.
 
 Tool list: `proxy_start`, `proxy_list`, `proxy_stop`, `flows_list`, `flows_get`, `flows_wait`, `flows_replay`, `flows_clear`, `flows_export`, `ca_show`, `ca_init`.
 

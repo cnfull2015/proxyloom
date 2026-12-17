@@ -1,6 +1,6 @@
 ---
 name: proxyloom
-description: Capture, inspect, wait for, replay, and export local HTTP/HTTPS traffic through a ProxyLoom service using MCP tools or stateless one-shot CLI commands. Use when debugging an application's API calls, verifying request or response payloads, reproducing failed HTTP requests, or inspecting saved ProxyLoom captures. Only intercept traffic you are authorized to inspect.
+description: Capture, inspect, wait for, replay, and export local HTTP/HTTPS traffic, or use the optional embedded SunnyNet Full backend for HTTP/WS/WSS/TCP/UDP/script events and live rewriting through a ProxyLoom service, using MCP tools or stateless one-shot CLI commands. Use when debugging an application's API calls, verifying payloads, reproducing failed requests, inspecting saved captures, or working with SunnyNet protocols and SDK APIs. Only intercept traffic you are authorized to inspect.
 ---
 
 # ProxyLoom
@@ -11,7 +11,7 @@ ProxyLoom is a local HTTP/HTTPS debugging proxy built as a **long-running local 
 - **MCP stdio** (`proxyloom mcp`) and the **one-shot CLI** are thin clients. Every tool call or CLI command performs an HTTP request to the local service, prints a result, and exits. The CLI never needs a TTY or REPL, and commands can be repeated or retried freely for read-only operations.
 - The Python SDK (`Workspace`) is the same thin client in process form.
 
-Use MCP tools when the host exposes them; otherwise use the CLI. Both call the same 11 tools with the same semantics.
+Use MCP tools when the host exposes them; otherwise use the CLI. Both call the same 25 tools with the same semantics.
 
 ## Prerequisites and configuration
 
@@ -83,13 +83,28 @@ Use MCP tools when the host exposes them; otherwise use the CLI. Both call the s
 
 When the host loads `proxyloom mcp`, the same workflow uses tools directly:
 
-`proxy_start`, `proxy_list`, `proxy_stop`, `flows_list`, `flows_get`, `flows_wait`, `flows_replay`, `flows_clear`, `flows_export`, `ca_show`, `ca_init`.
+Original 11: `proxy_start`, `proxy_list`, `proxy_stop`, `flows_list`, `flows_get`, `flows_wait`, `flows_replay`, `flows_clear`, `flows_export`, `ca_show`, `ca_init`.
+
+Sunny Full 14: `sunny_start`, `sunny_list`, `sunny_stop`, `sunny_events_list`, `sunny_event_get`, `sunny_events_wait`, `sunny_events_clear`, `sunny_events_export`, `sunny_script_set`, `sunny_event_release`, `sunny_object_create`, `sunny_object_release`, `sunny_call`, `sunny_catalog`.
 
 - `proxy_start` default port `0` picks a free loopback port. Arguments mirror the CLI session flags (`host`, `port`, `https`, `upstream_ca_file`, `insecure_upstream`, limits, `timeout`).
 - `flows_wait` blocks on the service, not the MCP transport: other tool calls continue to work concurrently.
 - `flows_get`/`flows_list`/`flows_export` accept `file` instead of `session_id`.
 - `flows_replay` accepts `file` for an offline original; when combined with `session_id` the new flow is recorded in that live session, otherwise it uses an ephemeral engine.
 - Tool errors come back as `isError: true` with a structured `error.code`/`error.message`; fix arguments and retry when appropriate.
+
+## SunnyNet Full backend (v2.1, Windows x64 native bundle)
+
+Use this when the user needs more than the pure-Python HTTP engine: WebSocket/WSS frame events, TCP/UDP events, Full scripts, live request/response mutation, or the official SunnyNet Python SDK API. Details: [references/sunny.md](references/sunny.md).
+
+1. Start an independent session with `proxyloom --json sunny start` (or MCP `sunny_start`). Parse `session.proxy_url`; route **only the authorized test client** through it. The bundled Full engine reports SDK `1.5.2` / engine `2026-12-02` with `script_supported: true`.
+2. Inspect events with `sunny events list`, `sunny events get EVENT_ID`, or `sunny events wait --after-id se_000000`. Protocols: `http`, `websocket`, `wss`, `tcp`, `udp`, `script`. Events have `se_...` ids and are separate from `flows_*`.
+3. For live modification, start with `--hold http` (or `websocket`/`wss`/`tcp`/`udp`, `--hold-timeout-ms 5000`). Wait for a held request (`held: true`), call the official method through `sunny call --target event --event-id se_... --object request|response|event --method ... --args '[...]'`, then `sunny release EVENT_ID`. Give each held event one release; an unreleased event auto-continues at timeout and marks `hold_expired: true`.
+4. Value tags for `sunny call --args` JSON: bytes `{"$bytes_text":"..."}` or `{"$bytes_base64":"..."}`; SDK objects `{"$object_id":"so_..."}`. `sunny catalog --json` returns all 186 public class methods + 18 module functions and signatures. Generic targets: `session`, `event`, `object`, `tcp_tools`, `udp_tools`, `websocket_tools`, `tools`.
+5. Full scripts: `sunny script set --code-file script.js` (or `--code ...`) wraps official `set_script_code`; script log/code/set callbacks appear as `protocol=script` events. Only run scripts the user trusts.
+6. Clean up with `sunny stop` (releases holds, stops the native session, attempts to undo any driver/IE-proxy change it made). Journal `sunny_events.ndjson` remains under `<home>/sessions/ss_.../`; export with `sunny events export FILE --format json|ndjson`.
+
+**Do not silently enable** `--install-cert`, `--set-ie-proxy`, `--process-name/--process-pid/--all-process/--driver-mode` (Proxifier/NFAPI/TUN), or driver/script changes through `sunny call`; confirm explicit authorization and administrator availability first. Native Full is bundled/validated for Windows x64 only; other platforms return `sunny_unavailable` and pure-Python tools still work. Real UDP/process/TUN capture requires the Sunny driver and elevation; don't claim it was verified without doing so. Sunny event snapshots show pre-modification data; confirm modified results from the next event or client response.
 
 ## HTTPS interception
 
@@ -106,15 +121,16 @@ Never share the `ca/` directory, `ca.key.pem`, `token`, or `service.json`. Remov
 ## Safety and privacy
 
 - Only capture traffic you own or have explicit permission to inspect. Do not use ProxyLoom for surveillance, credential theft, or third-party interception.
-- Flow data may contain passwords, tokens, cookies, and personal data. Keep exports private, never commit captured data or service state, and redact secrets in reports.
+- Flow and Sunny event data may contain passwords, tokens, cookies, and personal data. Keep exports/journals private, never commit captured data or service state, and redact secrets in reports.
 - Keep the service on loopback (API is fixed to `127.0.0.1`). Do not expose the API or proxy to untrusted networks.
 - Do not read/print `PROXYLOOM_TOKEN`, `token`, or `service.json`. Do not change unrelated config, system proxy, or trust stores.
-- Do not clear another task's flows or stop a service you did not start without user confirmation.
+- Do not clear another task's flows/events or stop a service you did not start without user confirmation.
+- Sunny Full certificate installation, system proxy changes, drivers/TUN, and script execution are privileged actions. Enable them only with explicit authorization, and clean up afterward. Any holder of the local API token can read Sunny traffic and invoke `sunny_call`; protect `<home>/token`, `service.json`, and session journals. Treat `sunny_call` as trusted automation with active send, file/network operations exposed by the SDK, and script changes.
 
-## Known limits (v2.0)
+## Known limits (v2.1)
 
-- HTTP/1.0 and HTTP/1.1 only; no HTTP/2, HTTP/3, SOCKS, transparent capture, process-targeted capture, or UDP.
-- HTTP Upgrade/WebSocket is rejected with `501` and recorded as an error flow.
+- **Pure-Python sessions:** HTTP/1.0 and HTTP/1.1 only; no HTTP/2, HTTP/3, SOCKS, transparent capture, process-targeted capture, or UDP. HTTP Upgrade/WebSocket is rejected with `501` and recorded as an error flow.
+- **Sunny Full sessions (`sunny_*`):** HTTP/HTTPS, WS/WSS, TCP, UDP and script events plus the official Python SDK bridge are available on Windows x64 with the bundled Full DLL; event memory is bounded by `max_events` and stored body/frame bytes by `max_body_bytes` (truncation flags preserved). Native Sunny sessions are not restored after service restart (journal remains; no offline Sunny import). WSS protocol is inferred from `wss://`/`https://` WebSocket URLs. Real UDP/driver/TUN/process capture needs administrator privileges and is not exercised in non-elevated CI; other platform binaries are not bundled/validated. `sunny_call` does not bypass the official Python wrapper to raw C exports absent from it; Full script execution is unsandboxed.
 - Bodies are buffered: default 16 MiB maximum message and 1 MiB stored body per direction. Truncated captures are marked; never treat stored bytes as complete.
 - One request per client connection; upstream connections close after each request. Clients must handle `Connection: close`.
 - Memory keeps the latest `max_flows` per session (default 1000). Session journals are NDJSON under `<home>/sessions/<session_id>/`; service restart does not inherit live sessions.
@@ -129,6 +145,10 @@ Never share the `ca/` directory, `ca.key.pem`, `token`, or `service.json`. Remov
 | `unauthorized` | Token does not match the running service. Fix env/.env or use the state directory the service actually uses. |
 | `invalid_arguments` | The tool/CLI argument failed JSON Schema validation. Read `proxyloom tools list --json` or the error message. |
 | `no_active_session` | Start a session with `proxyloom proxy start --port 0 --json` or pass `--session <id>`. |
+| `no_active_sunny_session` / `sunny_session_not_found` | Start with `proxyloom --json sunny start`, then pass `--session ss_...` if needed. |
+| `sunny_unavailable` | Native Full library not loadable on this platform (bundled/validated Windows x64 only); use pure-Python tools or install the official Full library and set `PROXYLOOM_SUNNY_LIBRARY`. |
+| `sunny_driver_failed` / `sunny_cert_failed` | Privileged opt-in denied or unsupported. Run only with authorization/elevation, or drop the privileged option. |
+| Sunny event appears held; client hangs | Finish the hold flow: `sunny call --target event ...` then `sunny release EVENT_ID`. It auto-continues at `hold_timeout_ms`; use `sunny events list` to inspect `held`/`hold_expired`. |
 | `timeout` (CLI exit `124`) | The flow did not arrive or replay exceeded its timeout. Verify proxy routing and filters, or raise `--timeout`. |
 | `replay_failed` with truncation message | Original request body was truncated; supply `--body`, `--body-file`, or `--body-base64`. |
 | Client sees certificate errors | The client does not trust the session's `ca_cert`; configure the client, do not disable verification. Regenerate trust if the CA directory changed. |
@@ -140,3 +160,5 @@ Never share the `ca/` directory, `ca.key.pem`, `token`, or `service.json`. Remov
 - [CLI reference](references/cli.md): service lifecycle, one-shot commands, JSON shapes, exit codes.
 - [SDK reference](references/sdk.md): Workspace SDK, ServiceClient, tools, Flow.
 - [Workflows and troubleshooting](references/workflows.md): end-to-end recipes and MCP/CLI/SDK examples.
+- [SunnyNet Full reference](references/sunny.md): all-protocol events, holds/mutation, scripts, generic SDK bridge, platform/security limits.
+- [Node.js SDK guide](../../docs/nodejs.md): zero-dependency Node 18+ thin client for apps integrating with the same service and Sunny tools.

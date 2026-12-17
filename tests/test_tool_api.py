@@ -6,6 +6,7 @@ import unittest
 from urllib.parse import urlsplit
 
 from tests.helpers import LoomTestCase, run_cli
+from proxyloom import __version__
 
 
 class ToolHttpApiTests(LoomTestCase):
@@ -41,7 +42,7 @@ class ToolHttpApiTests(LoomTestCase):
         token = state["token"]
         status_code, payload = self._request(host, port, "GET", "/health")
         self.assertEqual(status_code, 200)
-        self.assertEqual(payload, {"ok": True, "service": "proxyloom", "version": "2.0.0"})
+        self.assertEqual(payload, {"ok": True, "service": "proxyloom", "version": __version__})
 
         status_code, payload = self._request(host, port, "GET", "/v1/status")
         self.assertEqual(status_code, 401)
@@ -57,7 +58,7 @@ class ToolHttpApiTests(LoomTestCase):
 
         status_code, payload = self._request(host, port, "GET", "/v1/tools", token=token)
         self.assertEqual(status_code, 200)
-        self.assertEqual(len(payload["tools"]), 11)
+        self.assertEqual(len(payload["tools"]), 25)
         self.assertIn("proxy_start", {tool["name"] for tool in payload["tools"]})
 
         status_code, payload = self._request(

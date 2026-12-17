@@ -268,8 +268,8 @@ class ServiceClient:
         validate_tool_arguments(name, args)
         wait_timeout = args.get("timeout")
         timeout = self.timeout
-        if name in ("flows_wait", "flows_replay"):
-            default_wait = 10.0 if name == "flows_wait" else float(self.timeout)
+        if name in ("flows_wait", "flows_replay", "sunny_events_wait"):
+            default_wait = 10.0 if name in ("flows_wait", "sunny_events_wait") else float(self.timeout)
             expected = float(wait_timeout) if isinstance(wait_timeout, (int, float)) and not isinstance(wait_timeout, bool) else default_wait
             timeout = max(timeout, expected + 15.0)
         path = "/v1/tools/" + urllib.parse.quote(name, safe="")

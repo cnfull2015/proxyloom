@@ -3,6 +3,31 @@
 All notable changes to ProxyLoom are documented in this file.
 The project follows [Semantic Versioning](https://semver.org/).
 
+## [2.1.0] - 2026-12-17
+
+### Added
+
+- Embedded **official SunnyNet Full SDK v1.5.2** (released 2026-12-02, engine banner `V2026-12-02`) as an optional second backend. The Windows x64 Full native library and official Python wrapper are vendored under `src/SunnyNet/` with the upstream MIT license and provenance notes.
+- 14 new shared tools (25 total): `sunny_start/list/stop`, `sunny_events_list/event_get/events_wait/events_clear/events_export`, `sunny_script_set`, `sunny_event_release`, `sunny_object_create/release`, `sunny_call`, `sunny_catalog`.
+- All public SunnyNet event categories: HTTP request/response/error, WebSocket and WSS connection_success/send/receive/close with text/binary/close/ping/pong/invalid message types, TCP about/ok/send/receive/close, UDP send/receive/closed, and Full script log/code events. Events are queryable, waitable, filterable, clearable, exportable as JSON/NDJSON, and journaled per session as `sunny_events.ndjson`.
+- Live callback holds: `hold_protocols` pauses HTTP/WS/WSS/TCP/UDP callbacks (up to `hold_timeout_ms`); `sunny_events_wait` returns held events and `sunny_call target=event` can perform official request/response/event mutations before `sunny_event_release`. Verified end-to-end for HTTP request header/body rewrite, response status/header/body rewrite, release, and timeout continuation.
+- Full official Python SDK parity bridge: `sunny_catalog` mirrors all 186 public methods across the 10 official classes and all 18 public module functions; `sunny_call` covers session, event (event/request/response), tools modules (`tcp_tools`, `udp_tools`, `websocket_tools`, `tools`), and auxiliary objects created by `sunny_object_create` (`CertManager`, `SunnyHTTPClient`, `Queue`). Supports raw byte tags (`$bytes_text`, `$bytes_base64`) and `$object_id` tags.
+- Full script engine controls: Full binary reports script support; `sunny_script_set` wraps `set_script_code`/optional `set_script_page`; script log/code/set events are recorded and exposed.
+- Full control options at `sunny_start`: explicit certificate installation, system proxy, JA3 randomization, process names/PIDs/all, Proxifier/NFAPI/TUN driver modes, upstream proxy, DNS override, outbound IP, must-TCP, disable TCP/UDP, holds, limits. Driver/system changes are opt-in and fail clearly when privileges are missing.
+- Added `Workspace` Sunny methods, one-shot CLI command group `sunny` (`start/list/stop`, `events list/get/wait/clear/export`, `script set`, `release`, `object create/release`, `call`, `catalog`), and MCP/HTTP exposure automatically through the shared tool layer.
+- Added a **zero-dependency Node.js SDK** under `sdk/nodejs/` for Node 18+: async `Workspace`/`ServiceClient`, ESM + CommonJS entry points, complete `index.d.ts` declarations, environment/.env/state-directory discovery, the same `ToolError` semantics, and methods for proxy sessions, flows/replay/export, Sunny sessions/events/script/holds/auxiliary objects and `callSunny` full bridge (automatic `Buffer`/`Uint8Array`/`ArrayBuffer` to `$bytes_base64` tagging). Added `docs/nodejs.md`, `sdk/nodejs/README.md`, and a live-service Node integration test (`tests/test_node_sdk.py` + `workspace.test.mjs`); CI installs Node 20 via `actions/setup-node@v4`.
+- Native integration tests cover HTTP capture/filter/export/clear, held rewrite and timeout, WS and WSS frame events, TCP all-event capture + active send via `tcp_tools`, script controls/events, generic tools/objects, CLI workflow, and full API catalog counts.
+
+### Compatibility and notes
+
+- The pure-Python HTTP/HTTPS engine, existing 11 tools, Flow wire format, legacy `Proxy`/`ProxyClient`, and v2 architecture remain unchanged and continue to work without loading SunnyNet.
+- `SunnyNet` is imported lazily on the first Sunny tool call; `sunny_start` creates an independent native engine session. A pure-Python session and SunnyNet session can run simultaneously on different ports.
+- v1.5.2 Python archive's Full DLL is SHA-256 `C3F5FEB36271FEE2E9DF4B5CBCEA6F591CA946DC03D36B907DE030B113009095`. Compatibility-only vendor patches: package-relative native loader with `ImportError`, `Response.get_all_header()` using `GetResponseAllHeader`, and `SunnyHTTPClient.get_error()` fallback when the missing `HTTPClientGetErr` export is called. See `src/SunnyNet/PROXYLOOM_VENDOR.md`.
+- Bundled native runtime is Windows x64 in this release. The official Full SDK archive also ships Windows x86, Linux x64/x86/arm/arm64 and Android binaries; other platform bindings are not validated here. On non-Windows platforms native Sunny tests skip and the pure-Python core remains usable.
+- Native UDP callback mapping is covered by tests, but end-to-end UDP/driver/TUN/process capture requires an administrator-installed SunnyNet driver/TUN and was not runnable in the non-elevated build environment.
+- SunnyNet Full is an interception engine: certificate installation, system proxy changes, drivers, and script execution are powerful and privileged; use only on authorized systems. All tool calls still go through the authenticated loopback service.
+- MCP/CLI/HTTP tools are now 25; documentation and tests updated. Generic Sunny calls return JSON-safe bytes tags and pointer integers; script callbacks are recorded as `protocol=script`.
+
 ## [2.0.0] - 2026-12-17
 
 ### Changed — architecture

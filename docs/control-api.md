@@ -11,9 +11,9 @@
 
 | 方法 | 路径 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
-| GET | `/health` | 否 | `{"ok":true,"service":"proxyloom","version":"2.0.0"}` |
-| GET | `/v1/status` | 是 | 服务状态：`running`、`version`、`pid`、`started_at`、`uptime_ms`、`home`、`api{url,host,port}`、`default_session_id`、`sessions[]`、`active_session_id` |
-| GET | `/v1/tools` | 是 | `{"tools":[MCP 兼容的工具定义...]}`（11 个） |
+| GET | `/health` | 否 | `{"ok":true,"service":"proxyloom","version":"2.1.0"}` |
+| GET | `/v1/status` | 是 | 服务状态：`running`、`version`、`pid`、`started_at`、`uptime_ms`、`home`、`api{url,host,port}`、`default_session_id`、`sessions[]`、`active_session_id`、`sunny_sessions[]`、`active_sunny_session_id` |
+| GET | `/v1/tools` | 是 | `{"tools":[MCP 兼容的工具定义...]}`（25 个） |
 | POST | `/v1/tools/{name}` | 是 | 请求体是工具参数 JSON 对象（省略/空体视为 `{}`）；调用通用工具层 |
 | POST | `/v1/shutdown` | 是 | 返回 `{"ok":true,"stopping":true}` 后优雅停止服务 |
 
@@ -59,8 +59,22 @@
 | `flows_export` | `session_id?`, `file?`, `format=json`, `output_path?`, `limit=5000`, 过滤字段 | `{"format", "count", "source", "content"}` 或 `{"format","count","source","path"}` |
 | `ca_show` | — | `{"exists", "cert_path", "key_path", "directory", "fingerprint_sha256"}` |
 | `ca_init` | — | 同 `ca_show`（必要时创建） |
+| `sunny_start` | `port=0`, `install_cert=false`, `set_ie_proxy=false`, `random_ja3=false`, `process_names[]`, `process_pids[]`, `process_all=false`, `driver_mode?`, `script_code?`, `proxy_url?`, `proxy_timeout=30`, `dns_server?`, `out_router_ip?`, `must_tcp?`, `disable_tcp=false`, `disable_udp=false`, `hold_protocols[]`, `hold_timeout_ms=5000`, `max_events=5000`, `max_body_bytes=1048576` | `{"session": sunny info}` |
+| `sunny_list` / `sunny_stop` | `session_id?`（默认活动 Sunny 会话） | 概览 `{"sessions", "active_sunny_session_id"}` / `{"session": final sunny info}` |
+| `sunny_events_list` | `session_id?`, `protocol?`, `event_type?`, `url?`, `method?`, `pid?`, `message_type?`, `search?`, `after_id?`, `limit=50`, `full=false` | `{"events":[...], "total", "returned", "session_id"}` |
+| `sunny_event_get` | `event_id`, `session_id?` | `{"event": full Sunny event}` |
+| `sunny_events_wait` | `session_id?`, `after_id?`, `timeout=10`, 过滤字段 | `{"event": full Sunny event}`；超时 `timeout` |
+| `sunny_events_clear` | `session_id?` | `{"cleared": N, "session_id"}` |
+| `sunny_events_export` | `session_id?`, `format=json`, `output_path?`, `limit=5000`, 过滤字段含 `after_id` | `{"format","count","session_id","source", "content"? 或 "path"?}` |
+| `sunny_script_set` | `code`, `session_id?`, `page?` | `{"session_id","supported","message","page_result","code_size"}` |
+| `sunny_event_release` | `event_id`, `session_id?` | `{"event_id","was_held","released", "reason"?}` |
+| `sunny_object_create` / `sunny_object_release` | `kind` (`cert_manager`/`http_client`/`queue`), `identifier?`, `session_id?` / `object_id`, `session_id?` | `{"object_id":"so_...","kind",...}` / `{"object_id","released"}` |
+| `sunny_call` | `target`, `method`, `args=[]`, `session_id?`, `event_id?`, `object=event`, `object_id?` | `{"result": JSON-safe value}` |
+| `sunny_catalog` | `session_id?` | 完整官方 SDK 类/方法/签名/事件/值标签目录 |
 
 `session info` 字段：`session_id`（`ps_` 前缀）、`active`、`host`、`port`、`proxy_url`、`https`、`ca_cert`、`ca_fingerprint_sha256`、`journal_path`、`created_at`、`stats`、`settings`。
+
+`sunny session info` 字段：`session_id`（`ss_` 前缀）、`backend="sunny"`、`engine="sunny_full"`、`active`、`running`、`port`、`proxy_url`、`sdk_version`（`1.5.2`）、`engine_version`（`2026-12-02`）、`script_supported`、`last_script_code`、`journal_path`、`options`、`events`、`created_at`、`error`。详细事件字段、值标签、hold、脚本与平台限制见 [sunny.md](sunny.md)。
 
 ### 来源选择规则
 
@@ -74,9 +88,11 @@
 
 Flow id 形如 `f_000001`，每个会话内部单调递增（清空后继续递增）。`flows_wait.after_id` 必须是 `f_` 加数字，忽略数值小于等于它的 Flow。`replay_of` 指向原始 Flow id。
 
+Sunny event id 形如 `se_000001`，每个 Sunny 会话内部单调递增（清空后继续递增）。`sunny_events_wait/events_list/events_export` 的 `after_id` 必须是 `se_` 加数字，忽略数值小于等于它的事件；它与 Flow 的 `after_id` 不互通。Sunny journal 在 `<home>/sessions/<ss_id>/sunny_events.ndjson`，当前没有离线 Sunny 导入工具。
+
 ## 并发与阻塞
 
-API 服务器为每个连接创建任务；工具调用通过工作线程执行，因此 `flows_wait`、`flows_replay`、`proxy_start` 等阻塞操作不会阻塞 `/v1/status` 或其它工具调用。`flows_wait` 在等待循环中检查服务关闭与目标会话是否仍存活；客户端超时前若收到响应则正常返回。工具调用默认最多等待直到其自身超时（ServiceClient 自动给 HTTP 超时增加余量）。
+API 服务器为每个连接创建任务；工具调用通过工作线程执行，因此 `flows_wait`、`sunny_events_wait`、`flows_replay`、`proxy_start`、`sunny_start` 等阻塞操作不会阻塞 `/v1/status` 或其它工具调用。`flows_wait` / `sunny_events_wait` 在等待循环中检查服务关闭与目标会话是否仍存活；客户端超时前若收到响应则正常返回。工具调用默认最多等待直到其自身超时（ServiceClient 对 `flows_wait`/`sunny_events_wait`/`flows_replay` 自动给 HTTP 超时增加余量）。Sunny hold 中的原生回调会停在服务工作线程，等待 `sunny_event_release` 或 `hold_timeout_ms`；期间事件可见、其它工具可调用。
 
 ## 错误与安全边界
 
@@ -84,6 +100,7 @@ API 服务器为每个连接创建任务；工具调用通过工作线程执行�
 - `output_path` 允许写到服务进程有权限写入的路径；MCP 宿主调用时尤其要注意避免任意文件覆盖，建议 Agent 只导出到明确的工作目录。
 - 在线代理默认绑定 `127.0.0.1`（可在会话 `host` 参数中改为其它地址，风险由使用者承担）。HTTPS CA 私钥在 `<home>/ca/`，不要分享。
 - 服务重启不会继承活动会话；journal 文件保留在每个会话的 `journal_path`，可用离线工具读取。
+- Sunny 事件 journal（`sunny_events.ndjson`）同样保留但当前只能在线查询当前会话内存窗口或经 `sunny_events_export` 导出，没有离线导入。`sunny_start` 的证书安装/系统代理/进程驱动以及 `sunny_call` 的 SDK 方法（脚本、证书、驱动、上游代理等）可产生系统级副作用；API Token 的持有者拥有这些能力，务必保护 `<home>/token`、`service.json`，仅在授权环境启用。
 
 ## 旧版 v1 Control API（兼容保留）
 

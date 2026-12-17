@@ -31,9 +31,24 @@ proxyloom --home .proxyloom-demo --json stop
 
 The demo server returns `/api/items` for GET and echoes POST JSON bodies. It is deliberately synthetic—do not put real secrets in examples.
 
+## SunnyNet Full backend (Windows x64)
+
+With the service running, start an independent SunnyNet Full session and inspect its all-protocol event stream:
+
+```bash
+proxyloom --json sunny start
+# route the test client through session.proxy_url, then:
+proxyloom --json sunny events list --limit 20
+proxyloom sunny catalog --json
+proxyloom --json sunny stop
+```
+
+Use `--hold http` with `sunny events wait`, `sunny call --target event ...`, and `sunny release EVENT_ID` for live mutation. See the [SunnyNet Full guide](../docs/sunny.md) for all tools, event fields, scripts, platform scope and safety.
+
 ## More integration patterns
 
 - [Agent integration guide](../docs/agent-integration.md)
 - [MCP guide](../docs/mcp.md)
 - [CLI reference](../docs/cli.md)
 - [Python SDK reference](../docs/sdk.md)
+- [SunnyNet Full backend guide](../docs/sunny.md)

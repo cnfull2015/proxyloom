@@ -26,7 +26,7 @@ Keep `references/` beside `SKILL.md`; the skill's CLI/SDK/workflow guidance is s
 - **Codex / generic Agent Skills clients**: copy the folder to the configured skills location and refresh. The skill uses shell commands plus optional MCP tools and is model-agnostic.
 - **WorkBuddy**: import the folder via the client's skill management UI or copy it into its local skill directory. Same `SKILL.md`; no WorkBuddy-only API required.
 - **DeepSeek Harness (DSH)**: make the folder discoverable through the skill directories configured for your DSH profile/session, or add it via your normal skill import mechanism. Paths vary by profile and version; check the skill list after refreshing. DSH can use the CLI fallback even if MCP is not configured for the session.
-- **MCP hosts**: run `proxyloom mcp` as a stdio MCP server (after `proxyloom serve`), then use the 11 tools directly. The same instructions in `SKILL.md` apply.
+- **MCP hosts**: run `proxyloom mcp` as a stdio MCP server (after `proxyloom serve`), then use the 25 tools directly (11 original + 14 Sunny Full tools). The same instructions in `SKILL.md` apply.
 
 ## Safety
 

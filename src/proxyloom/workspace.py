@@ -26,6 +26,16 @@ def _compact(payload: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in payload.items() if value is not None}
 
 
+def _sunny_encode_args(value: Any) -> Any:
+    if isinstance(value, (bytes, bytearray)):
+        return {"$bytes_base64": base64.b64encode(bytes(value)).decode("ascii")}
+    if isinstance(value, (list, tuple)):
+        return [_sunny_encode_args(item) for item in value]
+    if isinstance(value, Mapping):
+        return {str(key): _sunny_encode_args(item) for key, item in value.items()}
+    return value
+
+
 class Workspace:
     """Thin Python client for a local ``proxyloom serve`` instance.
 
@@ -296,3 +306,173 @@ class Workspace:
 
     def ca_init(self) -> dict[str, Any]:
         return self.call_tool("ca_init", {})
+
+    # ------------------------------------------------------------------
+    # SunnyNet Full backend
+    # ------------------------------------------------------------------
+    def start_sunny(
+        self,
+        *,
+        port: int = 0,
+        install_cert: bool = False,
+        set_ie_proxy: bool = False,
+        random_ja3: bool = False,
+        process_names: Optional[list[str]] = None,
+        process_pids: Optional[list[int]] = None,
+        process_all: bool = False,
+        driver_mode: Optional[int] = None,
+        script_code: Optional[str] = None,
+        proxy_url: Optional[str] = None,
+        proxy_timeout: int = 30,
+        dns_server: Optional[str] = None,
+        out_router_ip: Optional[str] = None,
+        must_tcp: Optional[bool] = None,
+        disable_tcp: bool = False,
+        disable_udp: bool = False,
+        hold_protocols: Optional[list[str]] = None,
+        hold_timeout_ms: int = 5000,
+        max_events: int = 5000,
+        max_body_bytes: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Start an embedded official SunnyNet Full session; returns its info dict."""
+        args = _compact(
+            {
+                "port": port,
+                "install_cert": install_cert,
+                "set_ie_proxy": set_ie_proxy,
+                "random_ja3": random_ja3,
+                "process_names": process_names,
+                "process_pids": process_pids,
+                "process_all": process_all,
+                "driver_mode": driver_mode,
+                "script_code": script_code,
+                "proxy_url": proxy_url,
+                "proxy_timeout": proxy_timeout,
+                "dns_server": dns_server,
+                "out_router_ip": out_router_ip,
+                "must_tcp": must_tcp,
+                "disable_tcp": disable_tcp,
+                "disable_udp": disable_udp,
+                "hold_protocols": hold_protocols,
+                "hold_timeout_ms": hold_timeout_ms,
+                "max_events": max_events,
+                "max_body_bytes": max_body_bytes,
+            }
+        )
+        return self.call_tool("sunny_start", args)["session"]
+
+    def list_sunny(self, session_id: Optional[str] = None) -> dict[str, Any]:
+        return self.call_tool("sunny_list", _compact({"session_id": session_id}))
+
+    def stop_sunny(self, session_id: Optional[str] = None) -> dict[str, Any]:
+        return self.call_tool("sunny_stop", _compact({"session_id": session_id}))["session"]
+
+    def sunny_catalog(self, session_id: Optional[str] = None) -> dict[str, Any]:
+        return self.call_tool("sunny_catalog", _compact({"session_id": session_id}))
+
+    def sunny_events_page(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        limit: int = 50,
+        full: bool = False,
+        **filters: Any,
+    ) -> dict[str, Any]:
+        """Return the raw Sunny event list payload (summaries or complete events)."""
+        args = _compact({"session_id": session_id, "limit": limit, "full": full, **filters})
+        return self.call_tool("sunny_events_list", args)
+
+    def list_sunny_events(
+        self, *, session_id: Optional[str] = None, limit: int = 1000, **filters: Any
+    ) -> list[dict[str, Any]]:
+        """Return complete Sunny events, newest first, across all protocols."""
+        return self.sunny_events_page(session_id=session_id, limit=limit, full=True, **filters)["events"]
+
+    def get_sunny_event(self, event_id: str, *, session_id: Optional[str] = None) -> dict[str, Any]:
+        return self.call_tool("sunny_event_get", _compact({"session_id": session_id, "event_id": event_id}))["event"]
+
+    def wait_for_sunny_event(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        after_id: Optional[str] = None,
+        timeout: float = 10.0,
+        **filters: Any,
+    ) -> dict[str, Any]:
+        """Wait for a matching event; held events are returned before release."""
+        args = _compact(
+            {"session_id": session_id, "after_id": after_id, "timeout": timeout, **filters}
+        )
+        return self.call_tool("sunny_events_wait", args)["event"]
+
+    def clear_sunny_events(self, session_id: Optional[str] = None) -> dict[str, Any]:
+        return self.call_tool("sunny_events_clear", _compact({"session_id": session_id}))
+
+    def export_sunny_events(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        format: str = "json",
+        output_path: Optional[PathLike] = None,
+        limit: int = 5000,
+        **filters: Any,
+    ) -> dict[str, Any]:
+        args = _compact(
+            {
+                "session_id": session_id,
+                "format": format,
+                "output_path": _abs_path(str(output_path)) if output_path is not None else None,
+                "limit": limit,
+                **filters,
+            }
+        )
+        return self.call_tool("sunny_events_export", args)
+
+    def set_sunny_script(
+        self, code: str, *, session_id: Optional[str] = None, page: Optional[str] = None
+    ) -> dict[str, Any]:
+        return self.call_tool(
+            "sunny_script_set", _compact({"session_id": session_id, "code": code, "page": page})
+        )
+
+    def release_sunny_event(self, event_id: str, *, session_id: Optional[str] = None) -> dict[str, Any]:
+        return self.call_tool(
+            "sunny_event_release", _compact({"session_id": session_id, "event_id": event_id})
+        )
+
+    def create_sunny_object(
+        self, kind: str, *, session_id: Optional[str] = None, identifier: Optional[str] = None
+    ) -> dict[str, Any]:
+        return self.call_tool(
+            "sunny_object_create",
+            _compact({"session_id": session_id, "kind": kind, "identifier": identifier}),
+        )
+
+    def release_sunny_object(self, object_id: str, *, session_id: Optional[str] = None) -> dict[str, Any]:
+        return self.call_tool(
+            "sunny_object_release", _compact({"session_id": session_id, "object_id": object_id})
+        )
+
+    def call_sunny(
+        self,
+        target: str,
+        method: str,
+        *arguments: Any,
+        session_id: Optional[str] = None,
+        event_id: Optional[str] = None,
+        object_name: str = "event",
+        object_id: Optional[str] = None,
+    ) -> Any:
+        """Call any public SunnyNet SDK method/function; bytes args are base64-tagged."""
+        args = _compact(
+            {
+                "session_id": session_id,
+                "target": target,
+                "method": method,
+                "args": _sunny_encode_args(list(arguments)),
+                "event_id": event_id,
+                "object": object_name,
+                "object_id": object_id,
+            }
+        )
+        return self.call_tool("sunny_call", args)["result"]

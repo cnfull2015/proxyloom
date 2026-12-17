@@ -28,6 +28,11 @@ class ToolContractTests(LoomTestCase):
                 "proxy_start", "proxy_list", "proxy_stop",
                 "flows_list", "flows_get", "flows_wait", "flows_replay", "flows_clear", "flows_export",
                 "ca_show", "ca_init",
+                "sunny_start", "sunny_list", "sunny_stop",
+                "sunny_events_list", "sunny_event_get", "sunny_events_wait",
+                "sunny_events_clear", "sunny_events_export", "sunny_script_set",
+                "sunny_event_release", "sunny_object_create", "sunny_object_release",
+                "sunny_call", "sunny_catalog",
             ],
         )
         for spec in list_tool_specs():
@@ -72,7 +77,7 @@ class ToolContractTests(LoomTestCase):
                 service.call_tool("flows_list", {"limit": 0})
             self.assertEqual(caught.exception.code, "invalid_arguments")
             self.assertEqual(service.ca_show()["exists"], False)
-            self.assertEqual(len(service.list_tools()), 11)
+            self.assertEqual(len(service.list_tools()), 25)
         finally:
             service.shutdown()
 

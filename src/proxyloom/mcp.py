@@ -36,8 +36,11 @@ SERVER_INSTRUCTIONS = (
     "send a modified upstream request. Pass after_id from the newest known flow to flows_wait. "
     "flows_list/get/export also accept an offline NDJSON or JSON capture file. Flow bodies are "
     "raw bytes in body_base64 plus decoded body_text/body_json; check body_truncated before "
-    "treating a capture as complete. Only intercept traffic you are authorized to inspect. "
-    "Stop sessions you started with proxy_stop when finished."
+    "treating a capture as complete. For all-protocol events (HTTP, WebSocket/WSS, TCP, UDP, "
+    "script) and the official SunnyNet Full SDK, use sunny_start, sunny_events_list/get/wait, "
+    "sunny_catalog and the sunny_* tools; held events are released with sunny_event_release. "
+    "Only intercept traffic you are authorized to inspect. Stop sessions you started with "
+    "proxy_stop or sunny_stop when finished."
 )
 
 

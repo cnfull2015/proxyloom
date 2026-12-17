@@ -61,7 +61,7 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     # leaf parser's default overwriting a value parsed by its parent.
     parser.add_argument("--home", default=argparse.SUPPRESS, help="configuration/state directory (default: PROXYLOOM_HOME or ~/.proxyloom)")
     parser.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="emit machine-readable JSON")
-    parser.add_argument("--api-url", default=argparse.SUPPRESS, help="ProxyLoom service URL (default: PROXYLOOM_API_URL, .env, service.json, or http://127.0.0.1:8788)")
+    parser.add_argument("--api-url", default=argparse.SUPPRESS, help="ProxyLoom service URL (default: PROXYLOOM_API_URL, .env, service.json, or http://127.0.0.1:18788)")
     parser.add_argument("--env-file", default=argparse.SUPPRESS, help="path to a .env file with PROXYLOOM_API_URL / PROXYLOOM_TOKEN / PROXYLOOM_HOME")
 
 
@@ -131,6 +131,52 @@ def _add_flow_filter_options(
         parser.add_argument("--limit", type=int, default=limit_default, help=f"maximum flows to return (default: {limit_default})")
 
 
+def _add_sunny_start_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--port", type=int, default=0, help="SunnyNet listen port; 0 (default) picks a free loopback port")
+    parser.add_argument("--install-cert", action="store_true", help="install SunnyNet's certificate into the system trust store (may require administrator)")
+    parser.add_argument("--set-ie-proxy", action="store_true", help="set the system/IE proxy to this Sunny session")
+    parser.add_argument("--random-ja3", action="store_true", help="enable SunnyNet random JA3")
+    parser.add_argument("--process-name", action="append", default=[], metavar="NAME", help="capture process name (repeatable; opens a driver)")
+    parser.add_argument("--process-pid", action="append", type=int, default=[], metavar="PID", help="capture process PID (repeatable; opens a driver)")
+    parser.add_argument("--all-process", action="store_true", help="capture all processes through the SunnyNet driver")
+    parser.add_argument("--driver-mode", type=int, choices=[0, 1, 2], default=None, help="driver: 0=Proxifier, 1=NFAPI, 2=TUN (default 0 when process capture is requested)")
+    script_group = parser.add_mutually_exclusive_group()
+    script_group.add_argument("--script", default=None, help="Full SDK script code to load after start")
+    script_group.add_argument("--script-file", default=None, metavar="FILE", help="read Full SDK script code from a UTF-8 file")
+    parser.add_argument("--proxy-url", default=None, help="optional upstream HTTP/SOCKS5 proxy URL")
+    parser.add_argument("--proxy-timeout", type=int, default=30, help="upstream proxy timeout in seconds (default 30)")
+    parser.add_argument("--dns-server", default=None, help="custom DNS server")
+    parser.add_argument("--out-router-ip", default=None, help="outbound IP for upstream connections")
+    tcp_group = parser.add_mutually_exclusive_group()
+    tcp_group.add_argument("--must-tcp", dest="must_tcp", action="store_true", default=None, help="enable must-TCP behavior")
+    tcp_group.add_argument("--no-must-tcp", dest="must_tcp", action="store_false", help="disable must-TCP behavior")
+    parser.add_argument("--disable-tcp", action="store_true", help="disable non-HTTP TCP handling")
+    parser.add_argument("--disable-udp", action="store_true", help="disable UDP handling")
+    parser.add_argument("--hold", action="append", default=[], metavar="PROTOCOL[,PROTOCOL]", help="hold callbacks for http, websocket, wss, tcp, or udp until sunny release (repeatable/comma-separated)")
+    parser.add_argument("--hold-timeout-ms", type=int, default=5000, help="maximum held-callback wait in ms (default 5000)")
+    parser.add_argument("--max-events", type=int, default=5000, help="maximum events kept in memory (default 5000)")
+    parser.add_argument("--max-body-bytes", type=int, default=1024 * 1024, help="maximum stored bytes per event/body/frame (default 1048576)")
+
+
+def _add_sunny_filter_options(
+    parser: argparse.ArgumentParser,
+    *,
+    include_session: bool = False,
+    include_after: bool = False,
+) -> None:
+    if include_session:
+        parser.add_argument("--session", dest="session_id", default=None, help="live Sunny session id (default: active Sunny session)")
+    parser.add_argument("--protocol", choices=["http", "websocket", "wss", "tcp", "udp", "script"], default=None)
+    parser.add_argument("--event-type", dest="event_type", default=None, help="event type (request, response, send, receive, ...)")
+    parser.add_argument("--url", default=None, help="case-insensitive URL substring")
+    parser.add_argument("--method", default=None, help="HTTP/WebSocket method")
+    parser.add_argument("--pid", type=int, default=None, help="process id")
+    parser.add_argument("--message-type", dest="message_type", default=None, help="WebSocket message type (text, binary, ping, ...)")
+    parser.add_argument("--search", default=None, help="case-insensitive JSON substring search")
+    if include_after:
+        parser.add_argument("--after-id", dest="after_id", default=None, help="only events after this id, e.g. se_000001")
+
+
 def _add_source_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--session", dest="session_id", default=None, help="live proxy session id (default: active session)")
     parser.add_argument("-r", "--read-flows", dest="read_flows", default=None, metavar="FILE", help="read flows from a ProxyLoom JSON/NDJSON capture file instead of a live session")
@@ -140,8 +186,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="proxyloom",
         description=(
-            "Agent-friendly local HTTP/HTTPS debugging proxy. Run 'proxyloom serve' as the long-lived "
-            "service; every other command performs one action, prints a result, and exits."
+            "Agent-friendly local proxy with a pure-Python HTTP/HTTPS engine and optional official "
+            "SunnyNet Full SDK all-protocol backend. Run 'proxyloom serve' as the long-lived service; "
+            "every other command performs one action, prints a result, and exits."
         ),
     )
     _add_common(parser)
@@ -266,6 +313,104 @@ def build_parser() -> argparse.ArgumentParser:
     ca_init_parser = ca_sub.add_parser("init", help="create the local CA if needed")
     _add_common(ca_init_parser)
     ca_init_parser.set_defaults(handler=_cmd_ca_init)
+
+    sunny_parser = sub.add_parser("sunny", help="SunnyNet Full backend: sessions, all-protocol events, scripts, and full SDK API bridge")
+    _add_common(sunny_parser)
+    sunny_sub = sunny_parser.add_subparsers(dest="sunny_command", metavar="ACTION", required=True)
+
+    sunny_start_parser = sunny_sub.add_parser("start", help="start a SunnyNet Full session (all protocols/events)")
+    _add_common(sunny_start_parser)
+    _add_sunny_start_options(sunny_start_parser)
+    sunny_start_parser.set_defaults(handler=_cmd_sunny_start)
+    sunny_list_parser = sunny_sub.add_parser("list", help="list SunnyNet Full sessions")
+    _add_common(sunny_list_parser)
+    sunny_list_parser.add_argument("session_id", nargs="?", default=None)
+    sunny_list_parser.set_defaults(handler=_cmd_sunny_list)
+    sunny_stop_parser = sunny_sub.add_parser("stop", help="stop a SunnyNet Full session")
+    _add_common(sunny_stop_parser)
+    sunny_stop_parser.add_argument("session_id", nargs="?", default=None)
+    sunny_stop_parser.set_defaults(handler=_cmd_sunny_stop)
+
+    sunny_events_parser = sunny_sub.add_parser("events", help="query, wait for, clear, or export Sunny events")
+    _add_common(sunny_events_parser)
+    sunny_events_sub = sunny_events_parser.add_subparsers(dest="sunny_events_command", metavar="EVENT_ACTION", required=True)
+    sunny_events_list_parser = sunny_events_sub.add_parser("list", help="list Sunny events")
+    _add_common(sunny_events_list_parser)
+    _add_sunny_filter_options(sunny_events_list_parser, include_session=True)
+    sunny_events_list_parser.add_argument("--limit", type=int, default=50, help="maximum events (default 50)")
+    sunny_events_list_parser.add_argument("--full", action="store_true", help="include complete event objects (bodies/frames)")
+    sunny_events_list_parser.set_defaults(handler=_cmd_sunny_events_list)
+    sunny_event_get_parser = sunny_events_sub.add_parser("get", help="show one complete Sunny event")
+    _add_common(sunny_event_get_parser)
+    sunny_event_get_parser.add_argument("event_id", help="event id such as se_000001")
+    sunny_event_get_parser.add_argument("--session", dest="session_id", default=None, help="Sunny session id (optional; default active)")
+    sunny_event_get_parser.set_defaults(handler=_cmd_sunny_event_get)
+    sunny_events_wait_parser = sunny_events_sub.add_parser("wait", help="wait for a matching new Sunny event")
+    _add_common(sunny_events_wait_parser)
+    _add_sunny_filter_options(sunny_events_wait_parser, include_session=True, include_after=True)
+    sunny_events_wait_parser.add_argument("--timeout", type=float, default=10.0, help="maximum wait in seconds")
+    sunny_events_wait_parser.set_defaults(handler=_cmd_sunny_events_wait)
+    sunny_events_clear_parser = sunny_events_sub.add_parser("clear", help="clear Sunny events and journal")
+    _add_common(sunny_events_clear_parser)
+    sunny_events_clear_parser.add_argument("--session", dest="session_id", default=None)
+    sunny_events_clear_parser.set_defaults(handler=_cmd_sunny_events_clear)
+    sunny_events_export_parser = sunny_events_sub.add_parser("export", help="export Sunny events as JSON or NDJSON")
+    _add_common(sunny_events_export_parser)
+    _add_sunny_filter_options(sunny_events_export_parser, include_session=True, include_after=True)
+    sunny_events_export_parser.add_argument("file", nargs="?", default=None, help="output file; omit or use - for stdout")
+    sunny_events_export_parser.add_argument("--format", choices=["json", "ndjson"], default="json")
+    sunny_events_export_parser.add_argument("--limit", type=int, default=5000)
+    sunny_events_export_parser.set_defaults(handler=_cmd_sunny_events_export)
+
+    sunny_script_parser = sunny_sub.add_parser("script", help="manage SunnyNet Full script code")
+    _add_common(sunny_script_parser)
+    sunny_script_sub = sunny_script_parser.add_subparsers(dest="sunny_script_command", metavar="SCRIPT_ACTION", required=True)
+    sunny_script_set_parser = sunny_script_sub.add_parser("set", help="set script code on a running Sunny session")
+    _add_common(sunny_script_set_parser)
+    sunny_script_set_parser.add_argument("--session", dest="session_id", default=None)
+    script_source = sunny_script_set_parser.add_mutually_exclusive_group(required=True)
+    script_source.add_argument("--code", default=None, help="script code text")
+    script_source.add_argument("--code-file", default=None, help="read script code from a UTF-8 file")
+    sunny_script_set_parser.add_argument("--page", default=None, help="optional script page")
+    sunny_script_set_parser.set_defaults(handler=_cmd_sunny_script_set)
+
+    sunny_release_parser = sunny_sub.add_parser("release", help="release a held Sunny callback event")
+    _add_common(sunny_release_parser)
+    sunny_release_parser.add_argument("event_id", help="held event id")
+    sunny_release_parser.add_argument("--session", dest="session_id", default=None)
+    sunny_release_parser.set_defaults(handler=_cmd_sunny_release)
+
+    sunny_object_parser = sunny_sub.add_parser("object", help="create/release official SDK auxiliary objects (CertManager, HTTPClient, Queue)")
+    _add_common(sunny_object_parser)
+    sunny_object_sub = sunny_object_parser.add_subparsers(dest="sunny_object_command", metavar="OBJECT_ACTION", required=True)
+    sunny_object_create_parser = sunny_object_sub.add_parser("create", help="create a CertManager, HTTPClient, or Queue object")
+    _add_common(sunny_object_create_parser)
+    sunny_object_create_parser.add_argument("--session", dest="session_id", default=None)
+    sunny_object_create_parser.add_argument("--kind", required=True, choices=["cert_manager", "http_client", "queue"])
+    sunny_object_create_parser.add_argument("--identifier", default=None, help="Queue identifier (required for kind=queue)")
+    sunny_object_create_parser.set_defaults(handler=_cmd_sunny_object_create)
+    sunny_object_release_parser = sunny_object_sub.add_parser("release", help="release an SDK auxiliary object")
+    _add_common(sunny_object_release_parser)
+    sunny_object_release_parser.add_argument("--session", dest="session_id", default=None)
+    sunny_object_release_parser.add_argument("object_id")
+    sunny_object_release_parser.set_defaults(handler=_cmd_sunny_object_release)
+
+    sunny_call_parser = sunny_sub.add_parser("call", help="call any official SunnyNet Python SDK method")
+    _add_common(sunny_call_parser)
+    sunny_call_parser.add_argument("--session", dest="session_id", default=None)
+    sunny_call_parser.add_argument("--target", required=True, choices=["session", "event", "object", "tcp_tools", "udp_tools", "websocket_tools", "tools"])
+    sunny_call_parser.add_argument("--method", required=True)
+    sunny_call_parser.add_argument("--args", dest="arguments", default="[]", help="JSON array of positional arguments (default [])")
+    sunny_call_parser.add_argument("--args-file", default=None, help="read positional arguments JSON array from a file")
+    sunny_call_parser.add_argument("--event-id", default=None)
+    sunny_call_parser.add_argument("--object", dest="object_name", default="event", choices=["event", "request", "response"])
+    sunny_call_parser.add_argument("--object-id", default=None)
+    sunny_call_parser.set_defaults(handler=_cmd_sunny_call)
+
+    sunny_catalog_parser = sunny_sub.add_parser("catalog", help="show the complete official SunnyNet Python SDK API catalog")
+    _add_common(sunny_catalog_parser)
+    sunny_catalog_parser.add_argument("--session", dest="session_id", default=None)
+    sunny_catalog_parser.set_defaults(handler=_cmd_sunny_catalog)
 
     run_parser = sub.add_parser("run", help="legacy v1 foreground daemon with the old control API")
     _add_common(run_parser)
@@ -789,6 +934,418 @@ def _print_replay_result(flow: Flow) -> None:
     else:
         _print(f"Replay {flow.id} (of {flow.replay_of}) -> {status} {target} ({flow.duration_ms:.1f} ms)")
     _print(f"Inspect it with: proxyloom flows get {flow.id} --json")
+
+
+# ----------------------------------------------------------------------
+# SunnyNet Full backend
+# ----------------------------------------------------------------------
+def _sunny_filter_arguments(args: argparse.Namespace, *, include_after: bool = True) -> dict[str, Any]:
+    names = ["protocol", "event_type", "url", "method", "pid", "message_type", "search"]
+    if include_after:
+        names.append("after_id")
+    arguments: dict[str, Any] = {}
+    for name in names:
+        value = getattr(args, name, None)
+        if value is not None:
+            arguments[name] = value
+    return arguments
+
+
+def _cmd_sunny_start(args: argparse.Namespace) -> int:
+    arguments: dict[str, Any] = {
+        "port": args.port,
+        "install_cert": args.install_cert,
+        "set_ie_proxy": args.set_ie_proxy,
+        "random_ja3": args.random_ja3,
+        "process_all": args.all_process,
+        "proxy_timeout": args.proxy_timeout,
+        "disable_tcp": args.disable_tcp,
+        "disable_udp": args.disable_udp,
+        "hold_timeout_ms": args.hold_timeout_ms,
+        "max_events": args.max_events,
+        "max_body_bytes": args.max_body_bytes,
+    }
+    if args.process_name:
+        arguments["process_names"] = args.process_name
+    if args.process_pid:
+        arguments["process_pids"] = args.process_pid
+    if args.driver_mode is not None:
+        arguments["driver_mode"] = args.driver_mode
+    if args.proxy_url:
+        arguments["proxy_url"] = args.proxy_url
+    for name, attr in (("dns_server", "dns_server"), ("out_router_ip", "out_router_ip"), ("must_tcp", "must_tcp")):
+        value = getattr(args, attr)
+        if value is not None:
+            arguments[name] = value
+    holds: list[str] = []
+    for spec in args.hold:
+        holds.extend(part.strip().lower() for part in spec.split(",") if part.strip())
+    if holds:
+        arguments["hold_protocols"] = holds
+    if args.script is not None:
+        arguments["script_code"] = args.script
+    elif args.script_file is not None:
+        try:
+            arguments["script_code"] = Path(args.script_file).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise CliError(f"could not read --script-file: {exc}", EXIT_USAGE) from exc
+    result = _client(args).call_tool("sunny_start", arguments)
+    session = result["session"]
+    if _json(args):
+        _emit_json(result)
+        return EXIT_OK
+    _print(f"SunnyNet Full session started: {session['session_id']}")
+    _print(f"  proxy: {session['proxy_url']}")
+    _print(
+        f"  SDK {session.get('sdk_version')} / engine {session.get('engine_version')} / script support: "
+        f"{'yes' if session.get('script_supported') else 'no'}"
+    )
+    holds_sorted = session.get("options", {}).get("hold_protocols") or []
+    if holds_sorted:
+        _print(f"  holding: {', '.join(holds_sorted)} (timeout {session['options'].get('hold_timeout_ms')} ms; release with: proxyloom sunny release EVENT_ID)")
+    _print(f"  journal: {session.get('journal_path')}")
+    return EXIT_OK
+
+
+def _cmd_sunny_list(args: argparse.Namespace) -> int:
+    arguments: dict[str, Any] = {}
+    if args.session_id:
+        arguments["session_id"] = args.session_id
+    result = _client(args).call_tool("sunny_list", arguments)
+    if _json(args):
+        _emit_json(result)
+        return EXIT_OK
+    sessions = result.get("sessions", [])
+    if not sessions:
+        _print("No SunnyNet sessions.")
+        return EXIT_OK
+    for session in sessions:
+        state = "running" if session.get("running") else "stopped"
+        marker = " *" if session.get("active") else ""
+        events = session.get("events", {})
+        _print(
+            f"{session.get('session_id')}{marker} {state} {session.get('proxy_url')} "
+            f"SDK {session.get('sdk_version')}/{session.get('engine_version')} "
+            f"scripts={'yes' if session.get('script_supported') else 'no'} "
+            f"events={events.get('captured_total', 0)} in_memory={events.get('in_memory', 0)}"
+        )
+    return EXIT_OK
+
+
+def _cmd_sunny_stop(args: argparse.Namespace) -> int:
+    arguments = {"session_id": args.session_id} if args.session_id else {}
+    result = _client(args).call_tool("sunny_stop", arguments)
+    if _json(args):
+        _emit_json(result)
+        return EXIT_OK
+    session = result["session"]
+    _print(f"SunnyNet Full session stopped: {session['session_id']} (captured {session.get('events', {}).get('captured_total', 0)} event(s))")
+    _print(f"  journal: {session.get('journal_path')}")
+    return EXIT_OK
+
+
+def _format_sunny_row(row: dict[str, Any]) -> str:
+    status = "-" if row.get("status") is None else str(row.get("status"))
+    target = str(row.get("url") or "")
+    if not target:
+        local = row.get("local_addr") or ""
+        remote = row.get("remote_addr") or ""
+        target = f"{local} -> {remote}" if (local or remote) else (row.get("event_type") or "").lower()
+    if len(target) > 105:
+        target = target[:102] + "..."
+    flags = " [HELD]" if row.get("held") and not row.get("released") else ""
+    return (
+        f"{row.get('id', ''):<10} {row.get('protocol', ''):<9} {row.get('event_type', ''):<18} "
+        f"{row.get('method') or '-':<6} {status:<4} {str(row.get('pid') if row.get('pid') is not None else '-'):>7} "
+        f"{format_size(int(row.get('size') or 0)):>9}  {target}{flags}"
+    )
+
+
+def _cmd_sunny_events_list(args: argparse.Namespace) -> int:
+    if not 1 <= args.limit <= 5000:
+        raise CliError("--limit must be between 1 and 5000", EXIT_USAGE)
+    arguments = _sunny_filter_arguments(args)
+    arguments["limit"] = args.limit
+    if args.full:
+        arguments["full"] = True
+    if args.session_id:
+        arguments["session_id"] = args.session_id
+    result = _client(args).call_tool("sunny_events_list", arguments)
+    rows = result["events"]
+    if _json(args):
+        _emit_json(rows)
+        return EXIT_OK
+    if not rows:
+        _print("No Sunny events captured.")
+        return EXIT_OK
+    if args.full:
+        for index, event in enumerate(rows):
+            if index:
+                _print("")
+            _print_sunny_event(event)
+        return EXIT_OK
+    _print(f"{'ID':<10} {'PROTOCOL':<9} {'EVENT':<18} {'METHOD':<6} {'STAT':<4} {'PID':>7} {'SIZE':>9}  TARGET")
+    for row in rows:
+        _print(_format_sunny_row(row))
+    if int(result.get("total", len(rows))) > len(rows):
+        _print(f"... showing {len(rows)} of {result['total']} matching event(s)")
+    return EXIT_OK
+
+
+def _sunny_body_preview(label: str, data: dict[str, Any]) -> None:
+    size = int(data.get("body_size", 0) or 0)
+    truncated = bool(data.get("body_truncated"))
+    _print(f"  {label} ({format_size(size)}{', stored prefix only' if truncated else ''}):")
+    text = str(data.get("body_text") or "")
+    if text:
+        lines = text.splitlines()
+        for line in lines[:12]:
+            _print("    " + (line[:400] + ("..." if len(line) > 400 else "")))
+        if len(lines) > 12:
+            _print(f"    ... ({len(lines)} lines; use --json for full body_base64)")
+    else:
+        _print("    (binary or empty; use --json for body_base64)")
+
+
+def _print_sunny_event(event: dict[str, Any]) -> None:
+    _print(
+        f"{event.get('id')} protocol={event.get('protocol')} event={event.get('event_type')} "
+        f"code={event.get('event_code')} pid={event.get('pid')} theology_id={event.get('theology_id')} "
+        f"message_id={event.get('message_id')} time={event.get('timestamp')}"
+    )
+    if event.get("held"):
+        if event.get("hold_expired"):
+            state = "held -> EXPIRED"
+        elif event.get("released"):
+            state = "held -> released"
+        else:
+            state = f"HELD (release with: proxyloom sunny release {event.get('id')})"
+        _print(f"  hold: {state}")
+    if event.get("method") or event.get("url"):
+        _print(f"  {event.get('method') or ''} {event.get('url') or ''}")
+    if event.get("secure") is not None:
+        _print(f"  secure: {event.get('secure')}  message_type: {event.get('message_type')} ({event.get('message_type_code')})")
+    if event.get("local_addr") or event.get("remote_addr"):
+        _print(f"  {event.get('local_addr')} -> {event.get('remote_addr')}")
+    if event.get("status") is not None:
+        _print(f"  status: {event.get('status')}")
+    if event.get("error"):
+        _print(f"  error: {event.get('error')}")
+    if isinstance(event.get("request"), dict):
+        request = event["request"]
+        headers = request.get("headers") or {}
+        if headers:
+            _print("  request headers:")
+            for name, value in list(headers.items())[:30]:
+                _print(f"    {name}: {value}")
+        _sunny_body_preview("request body", request)
+    if isinstance(event.get("response"), dict):
+        response = event["response"]
+        headers = response.get("headers") or {}
+        if headers:
+            _print("  response headers:")
+            for name, value in list(headers.items())[:30]:
+                _print(f"    {name}: {value}")
+        _sunny_body_preview("response body", response)
+    if event.get("data_size") is not None:
+        _print(f"  data ({format_size(int(event.get('data_size') or 0))}{', stored prefix only' if event.get('data_truncated') else ''}):")
+        text = str(event.get("data_text") or "")
+        if text:
+            for line in text.splitlines()[:12]:
+                _print("    " + (line[:400] + ("..." if len(line) > 400 else "")))
+        else:
+            _print("    (binary or empty; use --json for data_base64)")
+    if event.get("script") is not None:
+        _print("  script:")
+        for line in str(event.get("script") or "").splitlines()[:20]:
+            _print("    " + line[:500])
+        if event.get("result") is not None:
+            _print(f"  result: {event.get('result')}")
+
+
+def _cmd_sunny_event_get(args: argparse.Namespace) -> int:
+    arguments: dict[str, Any] = {"event_id": args.event_id}
+    if args.session_id:
+        arguments["session_id"] = args.session_id
+    result = _client(args).call_tool("sunny_event_get", arguments)
+    event = result["event"]
+    if _json(args):
+        _emit_json(event)
+    else:
+        _print_sunny_event(event)
+    return EXIT_OK
+
+
+def _cmd_sunny_events_wait(args: argparse.Namespace) -> int:
+    if args.timeout <= 0:
+        raise CliError("--timeout must be positive", EXIT_USAGE)
+    arguments = _sunny_filter_arguments(args)
+    arguments["timeout"] = args.timeout
+    if args.session_id:
+        arguments["session_id"] = args.session_id
+    result = _client(args).call_tool("sunny_events_wait", arguments)
+    event = result["event"]
+    if _json(args):
+        _emit_json(event)
+    else:
+        _print_sunny_event(event)
+    return EXIT_OK
+
+
+def _cmd_sunny_events_clear(args: argparse.Namespace) -> int:
+    arguments = {"session_id": args.session_id} if args.session_id else {}
+    result = _client(args).call_tool("sunny_events_clear", arguments)
+    if _json(args):
+        _emit_json(result)
+    else:
+        _print(f"Cleared {result.get('cleared', 0)} Sunny event(s).")
+    return EXIT_OK
+
+
+def _cmd_sunny_events_export(args: argparse.Namespace) -> int:
+    if not 1 <= args.limit <= 5000:
+        raise CliError("--limit must be between 1 and 5000", EXIT_USAGE)
+    arguments = _sunny_filter_arguments(args)
+    arguments["format"] = args.format
+    arguments["limit"] = args.limit
+    if args.session_id:
+        arguments["session_id"] = args.session_id
+    to_file = args.file is not None and args.file != "-"
+    if to_file:
+        arguments["output_path"] = _resolve_file_arg(args.file)
+    result = _client(args).call_tool("sunny_events_export", arguments)
+    if not to_file:
+        sys.stdout.write(result.get("content", ""))
+        sys.stdout.flush()
+        return EXIT_OK
+    if _json(args):
+        _emit_json(
+            {
+                "path": result.get("path"),
+                "format": result.get("format"),
+                "events": result.get("count"),
+                "session_id": result.get("session_id"),
+                "source": result.get("source"),
+            }
+        )
+    else:
+        _print(f"Exported {result.get('count', 0)} Sunny event(s) to {result.get('path')} as {result.get('format')}.")
+    return EXIT_OK
+
+
+def _cmd_sunny_script_set(args: argparse.Namespace) -> int:
+    if args.code is not None:
+        code = args.code
+    else:
+        try:
+            code = Path(args.code_file).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise CliError(f"could not read --code-file: {exc}", EXIT_USAGE) from exc
+    arguments: dict[str, Any] = {"code": code}
+    if args.session_id:
+        arguments["session_id"] = args.session_id
+    if args.page is not None:
+        arguments["page"] = args.page
+    result = _client(args).call_tool("sunny_script_set", arguments)
+    if _json(args):
+        _emit_json(result)
+    else:
+        _print(f"Sunny script set on {result.get('session_id')} (Full support: {result.get('supported')}).")
+        if result.get("message"):
+            _print(f"  SDK message: {result.get('message')}")
+    return EXIT_OK
+
+
+def _cmd_sunny_release(args: argparse.Namespace) -> int:
+    arguments: dict[str, Any] = {"event_id": args.event_id}
+    if args.session_id:
+        arguments["session_id"] = args.session_id
+    result = _client(args).call_tool("sunny_event_release", arguments)
+    if _json(args):
+        _emit_json(result)
+    else:
+        if result.get("was_held"):
+            _print(f"Released held Sunny event {result.get('event_id')}.")
+        else:
+            _print(f"Sunny event {result.get('event_id')} was not held ({result.get('reason', 'already released')}).")
+    return EXIT_OK
+
+
+def _cmd_sunny_object_create(args: argparse.Namespace) -> int:
+    arguments: dict[str, Any] = {"kind": args.kind}
+    if args.session_id:
+        arguments["session_id"] = args.session_id
+    if args.identifier is not None:
+        arguments["identifier"] = args.identifier
+    result = _client(args).call_tool("sunny_object_create", arguments)
+    if _json(args):
+        _emit_json(result)
+    else:
+        _print(f"Created Sunny {result.get('kind')} object: {result.get('object_id')}")
+    return EXIT_OK
+
+
+def _cmd_sunny_object_release(args: argparse.Namespace) -> int:
+    arguments: dict[str, Any] = {"object_id": args.object_id}
+    if args.session_id:
+        arguments["session_id"] = args.session_id
+    result = _client(args).call_tool("sunny_object_release", arguments)
+    if _json(args):
+        _emit_json(result)
+    else:
+        _print(f"Released Sunny object {result.get('object_id')}.")
+    return EXIT_OK
+
+
+def _cmd_sunny_call(args: argparse.Namespace) -> int:
+    source = args.args_file if args.args_file is not None else args.arguments
+    try:
+        if args.args_file is not None:
+            parsed = json.loads(Path(args.args_file).read_text(encoding="utf-8"))
+        else:
+            parsed = json.loads(source)
+    except (OSError, ValueError) as exc:
+        raise CliError(f"could not parse --args/--args-file JSON: {exc}", EXIT_USAGE) from exc
+    if not isinstance(parsed, list):
+        raise CliError("--args/--args-file must contain a JSON array of positional arguments", EXIT_USAGE)
+    arguments: dict[str, Any] = {"target": args.target, "method": args.method, "args": parsed}
+    if args.session_id:
+        arguments["session_id"] = args.session_id
+    if args.event_id is not None:
+        arguments["event_id"] = args.event_id
+    if args.object_name != "event":
+        arguments["object"] = args.object_name
+    if args.object_id is not None:
+        arguments["object_id"] = args.object_id
+    result = _client(args).call_tool("sunny_call", arguments)
+    if _json(args):
+        _emit_json(result)
+    else:
+        _print(json.dumps(result.get("result"), ensure_ascii=False, indent=2))
+    return EXIT_OK
+
+
+def _cmd_sunny_catalog(args: argparse.Namespace) -> int:
+    arguments: dict[str, Any] = {}
+    if args.session_id:
+        arguments["session_id"] = args.session_id
+    result = _client(args).call_tool("sunny_catalog", arguments)
+    if _json(args):
+        _emit_json(result)
+        return EXIT_OK
+    if not result.get("available", True):
+        _print(f"SunnyNet Full SDK unavailable: {result.get('error', 'unknown error')}")
+        return EXIT_ERROR
+    _print(f"SunnyNet Full SDK {result.get('official_version')} (engine {result.get('engine_version')})")
+    if result.get("script_supported") is not None:
+        _print(f"Script support: {'yes' if result.get('script_supported') else 'no'}")
+    for name, info in result.get("classes", {}).items():
+        methods = info.get("methods", [])
+        _print(f"  {name} {info.get('name')} ({len(methods)}): " + ", ".join(method["name"] for method in methods))
+    for name, functions in result.get("modules", {}).items():
+        _print(f"  module {name} ({len(functions)}): " + ", ".join(function["name"] for function in functions))
+    _print("Use 'proxyloom sunny catalog --json' for signatures and docs; call methods with 'proxyloom sunny call'.")
+    return EXIT_OK
 
 
 def _cmd_ca_show(args: argparse.Namespace) -> int:

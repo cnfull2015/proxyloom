@@ -99,7 +99,7 @@ CA 默认有效期 10 年；叶证书 90 天并在过期前一天自动重签。
 ## 作用范围与限制
 
 - 开启 `--https` 后，代理对所有 `CONNECT host:port` 都尝试做 TLS 终止；若客户端 CONNECT 到非 TLS 服务，客户端握手会失败并记录为隧道级错误。需要不透明隧道时不要启用 `--https`。
-- 仅支持通过 CONNECT 建立的 TLS 上的 HTTP/1.1；在 TLS 中协商 ALPN 为 `http/1.1`，不支持 HTTP/2、HTTP/3、WebSocket over TLS（Upgrade 会得到 `501`）。
+- 纯 Python 会话仅支持通过 CONNECT 建立的 TLS 上的 HTTP/1.1；在 TLS 中协商 ALPN 为 `http/1.1`，不支持 HTTP/2、HTTP/3、WebSocket over TLS（Upgrade 会得到 `501`）。需要拦截 WSS/WS 或更多协议时使用独立的 SunnyNet Full 后端（`sunny_start`，Windows x64 随包，另见 [sunny.md](sunny.md)）；该后端使用官方 Full 引擎与自带证书/MITM 逻辑，不复用纯 Python 会话的 `--https`/本地 CA 设置。
 - 不执行 OCSP/CRL 吊销检查；使用 Python/OpenSSL 默认链接验证。
 - 直接向 HTTP 代理发送绝对 `https://` URL（不常见）也会走上游 TLS，并同样记录为 HTTP Flow；客户端到代理仍是明文 HTTP。
 - 修改系统代理、安装系统 CA、移动端配置不在 ProxyLoom 的自动化范围内。

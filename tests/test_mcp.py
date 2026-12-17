@@ -153,7 +153,7 @@ class McpServerTests(LoomTestCase):
 
             listed = process.request("tools/list", {})["result"]
             tools = {tool["name"]: tool for tool in listed["tools"]}
-            self.assertEqual(len(tools), 11)
+            self.assertEqual(len(tools), 25)
             self.assertEqual(tools["proxy_start"]["inputSchema"]["type"], "object")
             self.assertFalse(tools["proxy_start"]["inputSchema"]["additionalProperties"])
             self.assertIn("flows_wait", tools)
@@ -256,7 +256,7 @@ class McpServerTests(LoomTestCase):
         missing_params = server.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"arguments": {}}})
         self.assertEqual(missing_params["error"]["code"], -32602)
         tools_when_down = server.handle_message({"jsonrpc": "2.0", "id": 4, "method": "tools/list"})
-        self.assertEqual(len(tools_when_down["result"]["tools"]), 11)
+        self.assertEqual(len(tools_when_down["result"]["tools"]), 25)
         down_call = server.handle_message(
             {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "ca_show", "arguments": {}}}
         )
@@ -266,7 +266,7 @@ class McpServerTests(LoomTestCase):
         offline_client = ServiceClient(api_url="http://127.0.0.1:1", token="unused", home=self.home)
         offline_server = MCPServer(offline_client)
         still_listed = offline_server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-        self.assertEqual(len(still_listed["result"]["tools"]), 11)
+        self.assertEqual(len(still_listed["result"]["tools"]), 25)
         failed = offline_server.handle_message(
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "ca_show", "arguments": {}}}
         )

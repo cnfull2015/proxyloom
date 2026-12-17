@@ -104,7 +104,7 @@ skills/proxyloom/
    {"mcpServers":{"proxyloom":{"command":"proxyloom","args":["mcp"]}}}
    ```
    不在 PATH 的 Python 环境可用：`{"command":"python","args":["-m","proxyloom","mcp","--home","C:\\work\\proxyloom-state"]}`。
-3. 宿主初始化后会看到 11 个工具：`proxy_start/list/stop`、`flows_list/get/wait/replay/clear/export`、`ca_show/init`。每个工具调用映射到一次本地服务 HTTP 请求；MCP 进程重启不会丢失代理会话（状态在服务里）。
+3. 宿主初始化后会看到 25 个工具：原有 11 个（`proxy_start/list/stop`、`flows_list/get/wait/replay/clear/export`、`ca_show/init`）加上 14 个 `sunny_*`（SunnyNet Full v1.5.2 全协议后端）。每个工具调用映射到一次本地服务 HTTP 请求；MCP 进程重启不会丢失代理/Sunny 会话（状态在服务里）。
 4. MCP 支持经典协议 `2025-11-25` / `2025-06-18`；未知版本协商回 `2025-11-25`。不支持 resources/prompts/sampling，也不支持 2026-07-28 的新无状态协议。
 
 ## 6. Python 应用集成（SDK）
@@ -126,6 +126,7 @@ finally:
 
 - 仅使用 Python 标准库；每个方法一个 HTTP 工具请求，`ToolError` 统一错误。
 - 需要新/高级工具时使用 `ws.call_tool(name, arguments)`（与 MCP `tools/call` 完全一致）。
+- 需要 SunnyNet Full 的 HTTP/WS/WSS/TCP/UDP/script 事件、实时修改或官方 SDK 全量能力时使用 `ws.start_sunny()` 及 `ws.list_sunny_events()/call_sunny()` 等方法，或直接调用同名工具；先阅读 [sunny.md](sunny.md)。默认发行版仅随包 Windows x64 原生库。
 - 旧 `Proxy` / `ProxyClient` 类仍可用但属于 v1 legacy daemon 模式，不应与新 `serve` 混用。详见 [SDK 参考](sdk.md)。
 
 ## 7. 其它语言应用

@@ -52,7 +52,7 @@ If you only change HTTP/CONNECT or tool-layer logic, tests still run without `cr
 3. Run:
    ```bash
    python -m compileall -q src tests examples
-   python -m pyflakes src tests examples     # optional; pip install pyflakes
+python -m pyflakes src/proxyloom tests examples     # optional; excludes vendored official SunnyNet sources
    python -m unittest discover -s tests -v
    ```
 4. Update docs, skill references, and `CHANGELOG.md` under an `Unreleased` heading when appropriate.

@@ -192,6 +192,7 @@ class ServiceServer:
     def status_dict(self) -> dict[str, Any]:
         assert self.service is not None
         proxies = self.service.list_proxies()
+        sunny = self.service.sunny_overview()
         return {
             "running": self._running,
             "service": "proxyloom",
@@ -204,6 +205,8 @@ class ServiceServer:
             "default_session_id": self.default_session_id,
             "sessions": proxies["sessions"],
             "active_session_id": proxies["active_session_id"],
+            "sunny_sessions": sunny["sessions"],
+            "active_sunny_session_id": sunny["active_sunny_session_id"],
         }
 
     # ------------------------------------------------------------------

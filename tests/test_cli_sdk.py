@@ -85,8 +85,8 @@ class OneShotCliTests(LoomTestCase):
         tools = run_cli("--home", str(self.home), "--json", "tools", "list")
         self.assertEqual(tools.returncode, 0, tools.stderr)
         names = {tool["name"] for tool in json.loads(tools.stdout)}
-        self.assertEqual(len(names), 11)
-        self.assertTrue({"proxy_start", "proxy_list", "proxy_stop", "flows_list", "flows_get", "flows_wait", "flows_replay", "flows_clear", "flows_export", "ca_show", "ca_init"} <= names)
+        self.assertEqual(len(names), 25)
+        self.assertTrue({"proxy_start", "proxy_list", "proxy_stop", "flows_list", "flows_get", "flows_wait", "flows_replay", "flows_clear", "flows_export", "ca_show", "ca_init", "sunny_start", "sunny_events_list", "sunny_call", "sunny_catalog"} <= names)
 
         stopped = run_cli("--home", str(self.home), "stop", "--json")
         self.assertEqual(stopped.returncode, 0, stopped.stderr)

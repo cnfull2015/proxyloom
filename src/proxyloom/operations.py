@@ -25,6 +25,13 @@ from .models import Flow
 from .proxy import ReplayError
 from .session import ProxySession
 from .store import filter_flows
+from .sunny_backend import (
+    OFFICIAL_VERSION,
+    SunnySession,
+    static_catalog as sunny_static_catalog,
+    sunny_sdk_status,
+)
+from .sunny_store import summarize_event
 from .tool_specs import (
     DEFAULT_LIST_LIMIT,
     ToolError,
@@ -43,6 +50,10 @@ class OperationService:
         self._lifecycle_lock = threading.RLock()
         self._sessions: "OrderedDict[str, ProxySession]" = OrderedDict()
         self._active_id: Optional[str] = None
+        self._sunny_lock = threading.RLock()
+        self._sunny_lifecycle_lock = threading.RLock()
+        self._sunny_sessions: "OrderedDict[str, SunnySession]" = OrderedDict()
+        self._sunny_active_id: Optional[str] = None
         self._shutting_down = threading.Event()
 
     # ------------------------------------------------------------------
@@ -453,6 +464,362 @@ class OperationService:
                     shutil.rmtree(ephemeral.session_dir, ignore_errors=True)
 
     # ------------------------------------------------------------------
+    # SunnyNet Full backend
+    # ------------------------------------------------------------------
+    def _resolve_sunny_session(self, session_id: Optional[str]) -> SunnySession:
+        with self._sunny_lock:
+            chosen = session_id or self._sunny_active_id
+            if not chosen:
+                raise ToolError(
+                    "no_active_sunny_session",
+                    "no active SunnyNet session; call sunny_start first",
+                )
+            session = self._sunny_sessions.get(chosen)
+        if session is None:
+            raise ToolError("sunny_session_not_found", f"SunnyNet session not found: {chosen}")
+        return session
+
+    def _sunny_sessions_info(self) -> tuple[list[dict[str, Any]], Optional[str]]:
+        with self._sunny_lock:
+            active = self._sunny_active_id
+            sessions = list(self._sunny_sessions.items())
+        return [session.to_info(active=(sid == active)) for sid, session in sessions], active
+
+    def sunny_overview(self) -> dict[str, Any]:
+        infos, active = self._sunny_sessions_info()
+        return {"sessions": infos, "active_sunny_session_id": active}
+
+    def start_sunny(
+        self,
+        *,
+        port: int = 0,
+        install_cert: bool = False,
+        set_ie_proxy: bool = False,
+        random_ja3: bool = False,
+        process_names: Optional[list[str]] = None,
+        process_pids: Optional[list[int]] = None,
+        process_all: bool = False,
+        driver_mode: Optional[int] = None,
+        script_code: Optional[str] = None,
+        proxy_url: Optional[str] = None,
+        proxy_timeout: int = 30,
+        dns_server: Optional[str] = None,
+        out_router_ip: Optional[str] = None,
+        must_tcp: Optional[bool] = None,
+        disable_tcp: bool = False,
+        disable_udp: bool = False,
+        hold_protocols: Optional[list[str]] = None,
+        hold_timeout_ms: int = 5000,
+        max_events: int = 5000,
+        max_body_bytes: int = 1024 * 1024,
+    ) -> dict[str, Any]:
+        self._require_running()
+        with self._sunny_lifecycle_lock:
+            session_id = "ss_" + secrets.token_hex(4)
+            session_dir = self.home / "sessions" / session_id
+            session: Optional[SunnySession] = None
+            try:
+                session = SunnySession(
+                    session_id,
+                    self.home,
+                    session_dir,
+                    port=port,
+                    install_cert=install_cert,
+                    set_ie_proxy=set_ie_proxy,
+                    random_ja3=random_ja3,
+                    process_names=tuple(process_names or ()),
+                    process_pids=tuple(process_pids or ()),
+                    process_all=process_all,
+                    driver_mode=driver_mode,
+                    script_code=script_code,
+                    proxy_url=proxy_url,
+                    proxy_timeout=proxy_timeout,
+                    dns_server=dns_server,
+                    out_router_ip=out_router_ip,
+                    must_tcp=must_tcp,
+                    disable_tcp=disable_tcp,
+                    disable_udp=disable_udp,
+                    hold_protocols=tuple(hold_protocols or ()),
+                    hold_timeout_ms=hold_timeout_ms,
+                    max_events=max_events,
+                    max_body_bytes=max_body_bytes,
+                )
+                session.start()
+            except ToolError:
+                if session is not None:
+                    try:
+                        session.stop()
+                    except Exception:  # noqa: BLE001
+                        pass
+                raise
+            except Exception as exc:  # noqa: BLE001
+                if session is not None:
+                    try:
+                        session.stop()
+                    except Exception:  # noqa: BLE001
+                        pass
+                raise ToolError("sunny_start_failed", f"{type(exc).__name__}: {exc}") from exc
+            with self._sunny_lock:
+                self._sunny_sessions[session_id] = session
+                self._sunny_active_id = session_id
+                info = session.to_info(active=True)
+            return {"session": info}
+
+    def list_sunny(self, *, session_id: Optional[str] = None) -> dict[str, Any]:
+        if session_id:
+            session = self._resolve_sunny_session(session_id)
+            _infos, active = self._sunny_sessions_info()
+            return {"sessions": [session.to_info(active=(active == session_id))], "active_sunny_session_id": active}
+        infos, active = self._sunny_sessions_info()
+        return {"sessions": infos, "active_sunny_session_id": active}
+
+    def stop_sunny(self, *, session_id: Optional[str] = None) -> dict[str, Any]:
+        with self._sunny_lifecycle_lock:
+            session = self._resolve_sunny_session(session_id)
+            sid = session.session_id
+            with self._sunny_lock:
+                removed = self._sunny_sessions.pop(sid, None)
+                if self._sunny_active_id == sid:
+                    self._sunny_active_id = next(reversed(self._sunny_sessions), None) if self._sunny_sessions else None
+            if removed is None:
+                raise ToolError("sunny_session_not_found", f"SunnyNet session not found: {sid}")
+            try:
+                removed.stop()
+            except BaseException:
+                with self._sunny_lock:
+                    self._sunny_sessions[sid] = removed
+                    if self._sunny_active_id is None:
+                        self._sunny_active_id = sid
+                raise
+            return {"session": removed.to_info(active=False)}
+
+    def list_sunny_events(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        full: bool = False,
+        limit: int = 50,
+        protocol: Optional[str] = None,
+        event_type: Optional[str] = None,
+        url: Optional[str] = None,
+        method: Optional[str] = None,
+        pid: Optional[int] = None,
+        message_type: Optional[str] = None,
+        search: Optional[str] = None,
+        after_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        session = self._resolve_sunny_session(session_id)
+        self._validate_sunny_after_id(after_id)
+        events, total = session.event_store.query(
+            protocol=protocol,
+            event_type=event_type,
+            url=url,
+            method=method,
+            pid=pid,
+            message_type=message_type,
+            search=search,
+            after_id=after_id,
+            limit=limit,
+            newest_first=True,
+        )
+        return {
+            "events": [dict(event) if full else summarize_event(event) for event in events],
+            "total": total,
+            "returned": len(events),
+            "session_id": session.session_id,
+        }
+
+    def get_sunny_event(self, event_id: str, *, session_id: Optional[str] = None) -> dict[str, Any]:
+        session = self._resolve_sunny_session(session_id)
+        event = session.event_store.get(event_id)
+        if event is None:
+            raise ToolError("event_not_found", f"Sunny event not found: {event_id}")
+        return {"event": dict(event)}
+
+    @staticmethod
+    def _validate_sunny_after_id(after_id: Optional[str]) -> None:
+        if after_id is None:
+            return
+        if not after_id.startswith("se_") or not after_id[3:].isdigit():
+            raise ToolError("invalid_arguments", "after_id must look like se_000001")
+
+    def wait_sunny_event(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        after_id: Optional[str] = None,
+        timeout: float = 10.0,
+        protocol: Optional[str] = None,
+        event_type: Optional[str] = None,
+        url: Optional[str] = None,
+        method: Optional[str] = None,
+        pid: Optional[int] = None,
+        message_type: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> dict[str, Any]:
+        session = self._resolve_sunny_session(session_id)
+        self._validate_sunny_after_id(after_id)
+        deadline = time.monotonic() + timeout
+        while True:
+            self._require_running()
+            with self._sunny_lock:
+                if self._sunny_sessions.get(session.session_id) is not session:
+                    raise ToolError("sunny_session_not_found", f"Sunny session stopped: {session.session_id}")
+            if not session.running:
+                raise ToolError("sunny_not_running", f"Sunny session {session.session_id} is not running")
+            events, _total = session.event_store.query(
+                protocol=protocol,
+                event_type=event_type,
+                url=url,
+                method=method,
+                pid=pid,
+                message_type=message_type,
+                search=search,
+                after_id=after_id,
+                limit=5000,
+                newest_first=True,
+            )
+            if events:
+                return {"event": dict(events[0])}
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ToolError("timeout", f"no matching Sunny event within {timeout:g}s")
+            time.sleep(min(0.05, remaining))
+
+    def clear_sunny_events(self, *, session_id: Optional[str] = None) -> dict[str, Any]:
+        session = self._resolve_sunny_session(session_id)
+        return {"cleared": session.event_store.clear(), "session_id": session.session_id}
+
+    def export_sunny_events(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        format: str = "json",
+        output_path: Optional[str] = None,
+        limit: int = 5000,
+        protocol: Optional[str] = None,
+        event_type: Optional[str] = None,
+        url: Optional[str] = None,
+        method: Optional[str] = None,
+        pid: Optional[int] = None,
+        message_type: Optional[str] = None,
+        search: Optional[str] = None,
+        after_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        session = self._resolve_sunny_session(session_id)
+        self._validate_sunny_after_id(after_id)
+        events, _total = session.event_store.query(
+            protocol=protocol,
+            event_type=event_type,
+            url=url,
+            method=method,
+            pid=pid,
+            message_type=message_type,
+            search=search,
+            after_id=after_id,
+            limit=limit,
+            newest_first=True,
+        )
+        copies = [dict(event) for event in events]
+        if format == "ndjson":
+            text = "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in copies)
+        elif format == "json":
+            text = json.dumps(
+                {
+                    "service": "proxyloom",
+                    "protocol": "sunny",
+                    "sdk_version": OFFICIAL_VERSION,
+                    "session_id": session.session_id,
+                    "events": copies,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ) + "\n"
+        else:
+            raise ToolError("invalid_arguments", "format must be json or ndjson")
+        payload: dict[str, Any] = {
+            "format": format,
+            "count": len(copies),
+            "session_id": session.session_id,
+            "source": {"type": "sunny_session", "session_id": session.session_id},
+        }
+        if output_path:
+            target = Path(output_path).expanduser().resolve()
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8", newline="\n")
+            except OSError as exc:
+                raise ToolError("export_failed", f"could not write export file {target}: {exc}") from exc
+            payload["path"] = str(target)
+        else:
+            payload["content"] = text
+        return payload
+
+    def set_sunny_script(
+        self, code: str, *, session_id: Optional[str] = None, page: Optional[str] = None
+    ) -> dict[str, Any]:
+        session = self._resolve_sunny_session(session_id)
+        return session.set_script(code, page=page)
+
+    def release_sunny_event(self, event_id: str, *, session_id: Optional[str] = None) -> dict[str, Any]:
+        session = self._resolve_sunny_session(session_id)
+        return session.release_event(event_id)
+
+    def create_sunny_object(
+        self, kind: str, *, session_id: Optional[str] = None, identifier: Optional[str] = None
+    ) -> dict[str, Any]:
+        session = self._resolve_sunny_session(session_id)
+        return session.create_object(kind, identifier=identifier)
+
+    def release_sunny_object(self, object_id: str, *, session_id: Optional[str] = None) -> dict[str, Any]:
+        session = self._resolve_sunny_session(session_id)
+        return session.release_object(object_id)
+
+    def call_sunny(
+        self,
+        target: str,
+        method: str,
+        args: Optional[list[Any]] = None,
+        *,
+        session_id: Optional[str] = None,
+        event_id: Optional[str] = None,
+        object_name: str = "event",
+        object_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        session = self._resolve_sunny_session(session_id)
+        call_args = list(args or [])
+        if target == "session":
+            result = session.call_session(method, call_args)
+        elif target == "event":
+            if not event_id:
+                raise ToolError("invalid_arguments", "event_id is required when target=event")
+            result = session.call_event(event_id, object_name, method, call_args)
+        elif target == "object":
+            if not object_id:
+                raise ToolError("invalid_arguments", "object_id is required when target=object")
+            result = session.call_object(object_id, method, call_args)
+        elif target in ("tcp_tools", "udp_tools", "websocket_tools", "tools"):
+            result = session.call_module(target, method, call_args)
+        else:
+            raise ToolError("invalid_arguments", f"unsupported sunny_call target: {target}")
+        return {"result": result}
+
+    def sunny_catalog(self, *, session_id: Optional[str] = None) -> dict[str, Any]:
+        with self._sunny_lock:
+            has_session = bool(session_id or self._sunny_active_id)
+        if has_session:
+            try:
+                session = self._resolve_sunny_session(session_id)
+                catalog = session.catalog()
+                catalog["available"] = True
+                catalog["sdk_status"] = sunny_sdk_status()
+                return catalog
+            except ToolError:
+                if session_id:
+                    raise
+        return sunny_static_catalog()
+
+    # ------------------------------------------------------------------
     # CA tools
     # ------------------------------------------------------------------
     def ca_show(self) -> dict[str, Any]:
@@ -550,6 +917,85 @@ class OperationService:
         return self.ca_init()
 
     # ------------------------------------------------------------------
+    # SunnyNet Full tool dispatch
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _sunny_filter_args(args: dict[str, Any]) -> dict[str, Any]:
+        names = ("protocol", "event_type", "url", "method", "pid", "message_type", "search", "after_id")
+        return {name: args.get(name) for name in names if args.get(name) is not None}
+
+    def _tool_sunny_start(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.start_sunny(**{key: value for key, value in args.items() if value is not None})
+
+    def _tool_sunny_list(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.list_sunny(session_id=args.get("session_id") or None)
+
+    def _tool_sunny_stop(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.stop_sunny(session_id=args.get("session_id") or None)
+
+    def _tool_sunny_events_list(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.list_sunny_events(
+            session_id=args.get("session_id") or None,
+            full=bool(args.get("full", False)),
+            limit=int(args.get("limit", 50) or 50),
+            **self._sunny_filter_args(args),
+        )
+
+    def _tool_sunny_event_get(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.get_sunny_event(args["event_id"], session_id=args.get("session_id") or None)
+
+    def _tool_sunny_events_wait(self, args: dict[str, Any]) -> dict[str, Any]:
+        timeout = args.get("timeout")
+        return self.wait_sunny_event(
+            session_id=args.get("session_id") or None,
+            timeout=float(timeout) if timeout is not None else 10.0,
+            **self._sunny_filter_args(args),
+        )
+
+    def _tool_sunny_events_clear(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.clear_sunny_events(session_id=args.get("session_id") or None)
+
+    def _tool_sunny_events_export(self, args: dict[str, Any]) -> dict[str, Any]:
+        limit = args.get("limit")
+        return self.export_sunny_events(
+            session_id=args.get("session_id") or None,
+            format=args.get("format", "json"),
+            output_path=args.get("output_path") or None,
+            limit=int(limit) if limit is not None else 5000,
+            **self._sunny_filter_args(args),
+        )
+
+    def _tool_sunny_script_set(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.set_sunny_script(
+            args["code"], session_id=args.get("session_id") or None, page=args.get("page")
+        )
+
+    def _tool_sunny_event_release(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.release_sunny_event(args["event_id"], session_id=args.get("session_id") or None)
+
+    def _tool_sunny_object_create(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.create_sunny_object(
+            args["kind"], session_id=args.get("session_id") or None, identifier=args.get("identifier")
+        )
+
+    def _tool_sunny_object_release(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.release_sunny_object(args["object_id"], session_id=args.get("session_id") or None)
+
+    def _tool_sunny_call(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.call_sunny(
+            args["target"],
+            args["method"],
+            args.get("args") or [],
+            session_id=args.get("session_id") or None,
+            event_id=args.get("event_id") or None,
+            object_name=args.get("object") or "event",
+            object_id=args.get("object_id") or None,
+        )
+
+    def _tool_sunny_catalog(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.sunny_catalog(session_id=args.get("session_id") or None)
+
+    # ------------------------------------------------------------------
     # Direct helpers for embeddings/tests
     # ------------------------------------------------------------------
     def next_flow(self, session_id: Optional[str] = None, timeout: float = 0.05) -> Optional[Flow]:
@@ -570,5 +1016,15 @@ class OperationService:
             for session in sessions:
                 try:
                     session.stop(timeout=5.0)
+                except Exception:  # noqa: BLE001
+                    pass
+        with self._sunny_lifecycle_lock:
+            with self._sunny_lock:
+                sunny_sessions = list(self._sunny_sessions.values())
+                self._sunny_sessions.clear()
+                self._sunny_active_id = None
+            for sunny in sunny_sessions:
+                try:
+                    sunny.stop()
                 except Exception:  # noqa: BLE001
                     pass

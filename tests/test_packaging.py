@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import json
 import unittest
 from pathlib import Path
 
@@ -20,6 +21,9 @@ class PackagingAndDocsTests(unittest.TestCase):
         match = VERSION_RE.search((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         self.assertIsNotNone(match)
         self.assertEqual(match.group(1), __version__)
+        node_package = json.loads((ROOT / "sdk" / "nodejs" / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(node_package["version"], __version__)
+        self.assertEqual(node_package["name"], "proxyloom")
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         self.assertIn(f"## [{__version__}]", changelog)
         self.assertTrue((ROOT / "src" / "proxyloom" / "py.typed").is_file())
@@ -39,6 +43,7 @@ class PackagingAndDocsTests(unittest.TestCase):
             ROOT / "skills" / "proxyloom" / "references" / "workflows.md",
             *sorted((ROOT / "docs").glob("*.md")),
             ROOT / "examples" / "README.md",
+            ROOT / "sdk" / "nodejs" / "README.md",
         ]
         missing: list[str] = []
         for path in markdown_files:
@@ -90,6 +95,15 @@ class PackagingAndDocsTests(unittest.TestCase):
             "docs/agent-integration.md",
             "docs/https-mitm.md",
             "docs/mcp.md",
+            "docs/sunny.md",
+            "docs/nodejs.md",
+            "src/SunnyNet/LICENSE",
+            "src/SunnyNet/PROXYLOOM_VENDOR.md",
+            "sdk/nodejs/package.json",
+            "sdk/nodejs/index.cjs",
+            "sdk/nodejs/index.js",
+            "sdk/nodejs/index.d.ts",
+            "sdk/nodejs/README.md",
         ):
             self.assertTrue((ROOT / relative).is_file(), relative)
 

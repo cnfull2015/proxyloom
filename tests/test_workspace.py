@@ -29,7 +29,7 @@ class WorkspaceSdkTests(LoomTestCase):
             ws = Workspace(home=self.home)
             self.assertEqual(ws.home, self.home.resolve())
             self.assertTrue(ws.status()["running"])
-            self.assertEqual(len(ws.list_tools()), 11)
+            self.assertEqual(len(ws.list_tools()), 25)
             extra = ws.start_proxy(port=0)
             sid, proxy_url = extra["session_id"], extra["proxy_url"]
             self.assertTrue(sid.startswith("ps_"))

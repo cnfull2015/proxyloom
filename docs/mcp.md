@@ -77,7 +77,7 @@ Windows 上若 `proxyloom` 不在宿主 PATH 中，可使用：
 | `initialize` | 返回 `protocolVersion`、`capabilities.tools`、`serverInfo`（name=`proxyloom`）、`instructions`（简要工作流）。 |
 | `notifications/initialized` | 通知，无响应；标记会话已初始化。 |
 | `ping` | 返回 `{}`。 |
-| `tools/list` | 返回 11 个工具（见下），每个包含 `name`、`title`、`description`、`inputSchema`、`annotations`；不分页。 |
+| `tools/list` | 返回 25 个工具（见下），每个包含 `name`、`title`、`description`、`inputSchema`、`annotations`；不分页。 |
 | `tools/call` | 参数 `{name, arguments}`。成功时返回 `content:[{type:"text",text:<JSON>}]`、`structuredContent:<result>`、`isError:false`。工具/参数/业务错误返回 `isError:true`，`structuredContent` 为 `{"error":{"code","message","details"?}}`。未知工具返回 JSON-RPC `-32602`。 |
 | 未知请求 | JSON-RPC `-32601 Method not found`。通知没有响应。 |
 
@@ -98,8 +98,16 @@ Windows 上若 `proxyloom` 不在宿主 PATH 中，可使用：
 | `flows_export` | 导出 `json` / `ndjson` / `har`；不传 `output_path` 时在 `content` 返回文本，传时写入服务机上的路径并返回 `path`。 |
 | `ca_show` | 查看本地 HTTPS CA 是否存在、证书/私钥路径、SHA-256 指纹。 |
 | `ca_init` | 如不存在则创建本地 CA（需要安装 `cryptography`）。不会安装进系统信任库。 |
+| `sunny_start` / `sunny_list` / `sunny_stop` | 启动/查看/停止 SunnyNet Full v1.5.2 原生会话（默认自动回环端口；可显式开启脚本、hold、进程/驱动、证书安装、系统代理等）。 |
+| `sunny_events_list` / `sunny_event_get` / `sunny_events_wait` / `sunny_events_clear` / `sunny_events_export` | 查询/读取/等待/清空/导出全部 Sunny 事件：HTTP、WebSocket/WSS、TCP、UDP、script。等待在工作线程阻塞，不阻塞其它工具。 |
+| `sunny_script_set` | 设置 Full 脚本代码（可选 script page），记录脚本事件。 |
+| `sunny_event_release` | 放行被 hold 的 Sunny 回调（在 `sunny_call target=event` 完成修改后调用）。 |
+| `sunny_object_create` / `sunny_object_release` | 创建/释放官方 `CertManager`、`SunnyHTTPClient`、`Queue` 对象。 |
+| `sunny_call` / `sunny_catalog` | 全量官方 Python SDK 方法桥接与目录（186 个类方法、18 个模块函数）；调用 session/event/object/tools。 |
 
 所有工具的完整 JSON Schema 可通过 `tools/list` 或 `proxyloom --json tools list` 查看。参数错误与工具错误在 MCP 中为 `isError:true`；可读的 `content[0].text` 是完整 JSON。
+
+Sunny 工具与原有工具共用同一个工具层/鉴权/MCP 传输，但使用独立的 Sunny 会话与 `se_` 事件存储；不会出现在 `flows_*` 中。实时修改流程：`sunny_start` 配 `hold_protocols` → `sunny_events_wait` 取 held 事件 → `sunny_call target=event` 修改 → `sunny_event_release` 放行；超时会自动继续。完整参数、事件字段、值标签与平台/安全边界见 [sunny.md](sunny.md)。
 
 ### 来源选择（在线/离线）
 
@@ -152,5 +160,5 @@ Windows 上若 `proxyloom` 不在宿主 PATH 中，可使用：
 - MCP 适配器只连接本地服务 API；不监听端口，不接受远程 MCP 连接。需要远程/HTTP MCP 请通过本地 Agent 宿主或安全隧道另行封装（本版本不含）。
 - 控制令牌来自 env/.env/`service.json`；永远不要把令牌写进 MCP 配置的 `args` 或工具参数；用环境变量或 `.env`。
 - 只捕获你有权调试的流量。HTTPS 拦截必须由用户明确授权，且客户端必须信任返回的 CA 证书；ProxyLoom 不会自动安装 CA。
-- 没有 MCP resources/prompts/sampling/logging/tasks；没有 `tools/list_changed` 动态通知。工具集合变更需要重启适配器（当前 11 个工具固定）。
-- v2.0 核心代理限制同主文档：HTTP/1.1、无 WebSocket/Upgrade（501）、有缓冲上限、请求/响应体截断标记等。
+- 没有 MCP resources/prompts/sampling/logging/tasks；没有 `tools/list_changed` 动态通知。工具集合变更需要重启适配器（当前 25 个工具固定）。
+- 纯 Python 会话范围同主文档：HTTP/1.1、无 WebSocket/Upgrade（501）、有缓冲上限、请求/响应体截断标记等；Sunny Full 会话由 `sunny_*` 工具提供 HTTP/WS/WSS/TCP/UDP/script 全量回调，但本发行版仅验证 Windows x64 且驱动/TUN 需管理员，详见 [sunny.md](sunny.md)。

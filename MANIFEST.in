@@ -1,9 +1,11 @@
 include README.md README.en.md CHANGELOG.md CONTRIBUTING.md SECURITY.md LICENSE pyproject.toml
 recursive-include docs *.md
+recursive-include sdk/nodejs *.json *.js *.cjs *.mjs *.d.ts *.md
 recursive-include skills *.md
 recursive-include examples *.py *.md
 recursive-include tests *.py
 recursive-include .github *.yml
+recursive-include src/SunnyNet *.md LICENSE *.dll
 prune .deps
 prune .test-tmp
 prune build

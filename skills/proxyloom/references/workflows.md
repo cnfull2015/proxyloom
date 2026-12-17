@@ -1,4 +1,4 @@
-# ProxyLoom workflows and troubleshooting (v2.0)
+# ProxyLoom workflows and troubleshooting (v2.1)
 
 All commands below are one-shot unless marked long-running. They read connection settings from env/.env/`service.json`; `--home DIR` isolates state. On Windows PowerShell, put commands on one line or use backticks instead of backslashes.
 
@@ -132,7 +132,7 @@ proxyloom serve --api-port 18788 --proxy-port 8080 --log-level INFO
 # PROXYLOOM_TOKEN=...            (same value)
 ```
 
-The service listens on loopback `127.0.0.1` only for its API. Without `PROXYLOOM_TOKEN`, it generates a random token and persists `<home>/token`; local CLI/MCP/SDK read `<home>/service.json` and work with zero env setup. Process env overrides `.env`, which overrides `service.json`. `--env-file` selects an explicit dotenv file. Keep `service.json`, `token`, `.env`, captures, and `ca/` private. Each command exits quickly and can be retried safely; write operations (`proxy_start`, `proxy_stop`, `flows_clear`, `flows_replay`, `flows_export` with path) are not magically idempotent, so check state or use `after_id` before retrying.
+The service listens on loopback `127.0.0.1` only for its API. Without `PROXYLOOM_TOKEN`, it generates a random token and persists `<home>/token`; local CLI/MCP/SDK read `<home>/service.json` and work with zero env setup. Process env overrides `.env`, which overrides `service.json`. `--env-file` selects an explicit dotenv file. Keep `service.json`, `token`, `.env`, captures, and `ca/` private. Each command exits quickly and can be retried safely; write operations (`proxy_start`, `proxy_stop`, `flows_clear`, `flows_replay`, `flows_export` with path, and Sunny write operations) are not magically idempotent, so check state or use `after_id` before retrying.
 
 ## 10. When things go wrong
 
@@ -143,18 +143,41 @@ The service listens on loopback `127.0.0.1` only for its API. Without `PROXYLOOM
 | `unauthorized` | Token mismatch. Use the state dir the service uses or correct `.env`/env. Token never appears in command output. |
 | `invalid_arguments` | Tool arguments failed schema validation; inspect `proxyloom tools list --json` or the error message. |
 | `no_active_session` | Start one: `proxyloom proxy start --port 0 --json`, or pass `--session`. |
-| `timeout` / CLI exit `124` | No matching flow arrived (or replay exceeded timeout). Confirm proxy routing, filters, `after-id`, raise `--timeout`. |
+| `timeout` / CLI exit `124` | No matching flow/Sunny event arrived (or replay exceeded timeout). Confirm proxy routing, protocol/session/filters, `after-id`, raise `--timeout`. |
 | `replay_failed` mentioning truncated | Provide `--body`, `--body-file`, or `--body-base64`; original request bytes were truncated at capture. |
 | `invalid_capture_file` | `-r` needs ProxyLoom JSON or NDJSON full Flow files. HAR is export-only. |
 | Client connection refused | Use actual `session.proxy_url`; don't assume 8080 with `--port 0`. Check `NO_PROXY` bypass for localhost. |
 | Client sees CA errors | Client doesn't trust the session `ca_cert`; configure `--cacert`/`cafile`; do not disable verification. |
 | Proxy returns `502`/`504` | Upstream unreachable/timeout; get the error Flow, check DNS/port/TLS and `--upstream-ca`/`--timeout`. |
-| `501` from proxy | HTTP Upgrade/WebSocket is not supported in v2.0; use another specialized tool. |
+| `501` from pure-Python proxy | HTTP Upgrade/WebSocket is not supported by the pure-Python core (`proxy_start`); start `proxyloom sunny start` and route the client through its `proxy_url` for WS/WSS or other Sunny Full events. |
 | Lost flows after restarting serve | Sessions and in-memory flows are not inherited; export NDJSON/JSON/HAR before restarting or use the saved session journal path. |
+| `sunny_unavailable` | Bundled native Full runtime is Windows x64 only; on other platforms use pure-Python tools or point `PROXYLOOM_SUNNY_LIBRARY` at an official Full library (untested on those platforms). |
+| `sunny_driver_failed`, `sunny_cert_failed` | Privileged Sunny option failed (not elevated/unsupported). Use only with user authorization and administrator rights, or omit the privileged flag. |
+| Sunny client requests hang / events show `held: true` | A held callback is waiting. Read the held event, apply `sunny call --target event ...` if needed, then `sunny release EVENT_ID`; otherwise wait for `hold_timeout_ms` auto-continue. |
+| Sunny sessions not visible in `flows list` | Expected: Sunny events use `se_...` ids, `sunny events ...` tools and `sunny_events.ndjson`; only pure-Python flows use `flows_*`. No offline Sunny import exists. |
 
-## 11. Cleanup checklist
+## 11. SunnyNet Full: WS/WSS, TCP, live rewrite, scripts, full SDK calls
 
-- Stop sessions you started (`proxy stop <id>` or active) and stop a service you started (`proxyloom stop`); leave user-managed services running.
-- Remove temporary CA trust from test clients.
-- Clear/delete captures containing secrets; never commit `.env`, `token`, `service.json`, `ca.key.pem`, or exports.
-- Report concise findings and note any limitations hit (HTTPS, WebSocket, truncation, single-request connections).
+For all-protocol capture, start an independent Full session (bundled Windows x64): `proxyloom --json sunny start`, route only the authorized client through `session.proxy_url`, then `sunny events wait/list/get` (protocols `http`, `websocket`, `wss`, `tcp`, `udp`, `script`). All parameters/fields/value tags/platform limits are in [sunny.md](sunny.md).
+
+```bash
+# Start with HTTP callbacks held for live rewriting
+proxyloom --json sunny start --hold http --hold-timeout-ms 5000
+# In another shell send a request through the returned proxy_url; then:
+proxyloom --json sunny events wait --event-type request --timeout 5
+proxyloom --json sunny call --target event --event-id se_000001 --object request --method set_header --args '["X-Sunny","modified"]'
+proxyloom --json sunny call --target event --event-id se_000001 --object request --method set_body --args '[{"$bytes_text":"changed-body"}]'
+proxyloom --json sunny release se_000001
+# Inspect the response event, e.g. response header/status/body, then release it too.
+proxyloom sunny catalog --json
+proxyloom --json sunny stop
+```
+
+Notes: (a) `sunny catalog` exposes 186 public methods + 18 module functions; use `sunny call` for `session`, `event`, `object`, or `tcp_tools/udp_tools/websocket_tools/tools`. (b) `sunny script set --code-file FILE` is Full script editing; script log/code/set events are in `sunny events list --protocol script`. (c) Certificate install, system proxy, process/driver/TUN options and script/active-send calls are privileged/strong actions; confirm authorization before use. Native UDP/driver/TUN e2e needs administrator and wasn't runnable in the non-elevated build environment. (d) Do not mix `se_` ids or Sunny exports with `flows_*`/HAR tools.
+
+## 12. Cleanup checklist
+
+- Stop sessions you started (`sunny stop <id>`/active and `proxy stop <id>`/active) and stop a service you started (`proxyloom stop`); leave user-managed services running.
+- Remove temporary CA trust from test clients; if you explicitly enabled Sunny certificate/system proxy/driver, ensure `sunny stop` undid it and clean up any remaining trust/driver changes.
+- Clear/delete captures and Sunny journals/exports containing secrets; never commit `.env`, `token`, `service.json`, `ca.key.pem`, or exports.
+- Report concise findings and note any limitations hit (HTTPS, WS/WSS, truncation, single-request connections, Sunny platform/driver scope).

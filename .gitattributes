@@ -1,0 +1,14 @@
+# Keep text files LF in the repository and working tree on every platform.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary artifacts (normally ignored, but keep rules correct if committed)
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.whl binary
+*.tar.gz binary
+*.zip binary

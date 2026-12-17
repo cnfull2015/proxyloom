@@ -76,12 +76,20 @@ class PackagingAndDocsTests(unittest.TestCase):
             ".github/workflows/ci.yml",
             "src/proxyloom/__init__.py",
             "src/proxyloom/__main__.py",
+            "src/proxyloom/tool_specs.py",
+            "src/proxyloom/operations.py",
+            "src/proxyloom/session.py",
+            "src/proxyloom/service_server.py",
+            "src/proxyloom/service_client.py",
+            "src/proxyloom/mcp.py",
+            "src/proxyloom/workspace.py",
             "tests/helpers.py",
             "examples/quickstart.py",
             "examples/demo_upstream.py",
             "docs/architecture.md",
             "docs/agent-integration.md",
             "docs/https-mitm.md",
+            "docs/mcp.md",
         ):
             self.assertTrue((ROOT / relative).is_file(), relative)
 

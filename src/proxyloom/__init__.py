@@ -12,10 +12,20 @@ from .errors import (
     ProxyLoomError,
     ProxyNotRunningError,
 )
+from .mcp import MCPServer
 from .models import Flow
+from .service_client import ClientConfig, ServiceClient, resolve_client_config
+from .tool_specs import ToolError
+from .workspace import Workspace
 
 __all__ = [
     "__version__",
+    "Workspace",
+    "ServiceClient",
+    "ClientConfig",
+    "resolve_client_config",
+    "MCPServer",
+    "ToolError",
     "Proxy",
     "ProxyClient",
     "Flow",
@@ -31,4 +41,3 @@ __all__ = [
     "DaemonAlreadyRunning",
     "DaemonStartError",
 ]
-

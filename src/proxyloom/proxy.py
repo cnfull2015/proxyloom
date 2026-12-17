@@ -748,6 +748,16 @@ class ProxyEngine:
         original = self.store.get(flow_id)
         if original is None:
             raise ReplayError(f"flow not found: {flow_id}", 404)
+        return await self.replay_flow(original, headers=headers, body=body, timeout=timeout)
+
+    async def replay_flow(
+        self,
+        original: Flow,
+        headers: Optional[dict[str, Optional[str]]] = None,
+        body: Optional[bytes] = None,
+        timeout: Optional[float] = None,
+    ) -> Flow:
+        """Replay any Flow (for example one loaded from an offline capture)."""
         if original.kind != "http":
             raise ReplayError("only HTTP flows can be replayed; tunnels are opaque", 400)
         if original.scheme not in ("http", "https"):

@@ -407,12 +407,23 @@ def raw_via_proxy(proxy_url: str, payload: bytes, timeout: float = 5.0) -> bytes
         return b"".join(chunks)
 
 
-def run_cli(*args: str, timeout: float = 25.0) -> subprocess.CompletedProcess[str]:
+def cli_environment(env_extra: Optional[dict[str, str]] = None) -> dict[str, str]:
     env = os.environ.copy()
     existing = env.get("PYTHONPATH", "")
     if str(SRC) not in existing.split(os.pathsep):
         env["PYTHONPATH"] = str(SRC) + (os.pathsep + existing if existing else "")
     env["PYTHONIOENCODING"] = "utf-8"
+    if env_extra:
+        env.update(env_extra)
+    return env
+
+
+def run_cli(
+    *args: str,
+    timeout: float = 25.0,
+    env_extra: Optional[dict[str, str]] = None,
+) -> subprocess.CompletedProcess[str]:
+    env = cli_environment(env_extra)
     return subprocess.run(
         [sys.executable, "-m", "proxyloom", *args],
         cwd=str(ROOT),

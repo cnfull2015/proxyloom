@@ -8,10 +8,10 @@ from tests.helpers import (
     LocalHttpServer,
     LoomTestCase,
     https_via_proxy,
-    run_cli,
 )
 
 from proxyloom import Proxy
+from proxyloom.ca import CertificateAuthority
 
 
 @unittest.skipUnless(CRYPTOGRAPHY_AVAILABLE, "HTTPS interception tests require cryptography")
@@ -141,7 +141,7 @@ class HttpsTests(LoomTestCase):
             self.assertEqual(proxy.flows(kind="http"), [])
             self.assertEqual(proxy.flows(kind="tunnel")[0].id, tunnel.id)
 
-    def test_ca_persists_across_restart_and_cli_can_show_it(self) -> None:
+    def test_ca_persists_across_restart(self) -> None:
         with Proxy(home=self.home, port=0, control_port=0, https=True, upstream_verify=False) as first:
             info1 = first.client.status()["https"]
             self.assertIsNotNone(info1["ca_fingerprint_sha256"])
@@ -149,11 +149,7 @@ class HttpsTests(LoomTestCase):
             info2 = second.client.status()["https"]
             self.assertEqual(info2["ca_cert"], info1["ca_cert"])
             self.assertEqual(info2["ca_fingerprint_sha256"], info1["ca_fingerprint_sha256"])
-        result = run_cli("--home", str(self.home), "--json", "ca", "show")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        import json
-
-        payload = json.loads(result.stdout)
+        payload = CertificateAuthority(self.home).info()
         self.assertTrue(payload["exists"])
         self.assertEqual(payload["fingerprint_sha256"], info1["ca_fingerprint_sha256"])
 

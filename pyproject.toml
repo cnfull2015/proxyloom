@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "proxyloom"
-version = "1.0.0"
-description = "Agent-native local HTTP/HTTPS debugging proxy with SDK, portable Skills, and CLI."
+version = "2.0.0"
+description = "Agent-native local HTTP/HTTPS debugging proxy with MCP, stateless one-shot CLI, SDK, and portable Skills."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "cnfull2015" }]
-keywords = ["proxy", "http", "https", "mitm", "debugging", "agent", "sdk", "cli"]
+keywords = ["proxy", "http", "https", "mitm", "debugging", "agent", "mcp", "sdk", "cli"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
